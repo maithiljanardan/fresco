@@ -1,10 +1,12 @@
 # mac-wallpaper
 
-Describe the wallpaper you want in plain English. This command finds a free, openly licensed image and sets it as your Mac's desktop picture.
+Describe the wallpaper you want in plain English. This command shows you up to 8 free, openly licensed images that match, and sets the one you pick as your Mac's desktop picture.
 
 ```bash
 wallpaper "misty mountains at sunrise"
 ```
+
+Previews open in a Quick Look window (use the arrow keys to flip through them). A list asks which one you want: pick one and click **Set as Wallpaper**, choose **Show different ones…** for the next batch, or **Cancel** to leave your wallpaper alone. After you pick one, it prints:
 
 ```
 Set wallpaper: A calm twilight landscape with misty distant mountains…
@@ -17,8 +19,8 @@ Saved to: /Users/you/Pictures/Wallpapers/44123b0c-….jpg
 
 - It drops filler words ("I want a wallpaper of…") and searches [Openverse](https://openverse.org) with what's left. If nothing matches, it retries with fewer words.
 - It only uses Wikimedia Commons and the WordPress Photo Directory, because those serve full-resolution originals. Every image there is Creative Commons licensed or public domain.
-- It keeps landscape images at least 1920 px wide, with mature content off, and picks one of the top 10 at random. Running it again gives you a different picture.
-- It saves the image to `~/Pictures/Wallpapers/`, sets it on every screen, and prints the creator, license and source so you can credit the photographer.
+- It keeps landscape images at least 1920 px wide, with mature content off, and shows the best 8 matches. Previews are small copies; the full-resolution image is downloaded only for the one you pick.
+- It saves your pick to `~/Pictures/Wallpapers/`, sets it on every screen, and prints the creator, license and source so you can credit the photographer.
 
 ## Install
 
