@@ -1,0 +1,79 @@
+#!/usr/bin/osascript -l JavaScript
+// wallpaper — describe a wallpaper in plain English; fetches a free, openly
+// licensed image from Openverse (Wikimedia Commons + WordPress Photo Directory)
+// and sets it as the desktop picture on every screen.
+//
+// Usage: wallpaper "misty mountains at sunrise"
+
+ObjC.import('AppKit');
+
+const API = 'https://api.openverse.org/v1/images/';
+// Only sources whose `url` is the full-resolution original (others serve thumbnails).
+const SOURCES = 'wikimedia,wordpress';
+const SAVE_DIR = $.NSHomeDirectory().js + '/Pictures/Wallpapers';
+const MIN_WIDTH = 1920;
+const MAX_BYTES = 40 * 1024 * 1024;
+
+const FILLER = new Set(('a an the of with and in on at for to some me my i want need would like ' +
+  'find get show give please wallpaper wallpapers background backgrounds image images picture pictures ' +
+  'photo photos something looking that is are which nice beautiful').split(' '));
+
+const app = Application.currentApplication();
+app.includeStandardAdditions = true;
+
+function sh(cmd) {
+  return app.doShellScript(cmd);
+}
+
+function q(s) { // single-quote for the shell
+  return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
+
+function search(words) {
+  const url = API + '?q=' + encodeURIComponent(words.join(' ')) +
+    '&source=' + SOURCES + '&aspect_ratio=wide&size=large&mature=false&page_size=20';
+  const body = JSON.parse(sh('curl -fsSL --max-time 30 ' + q(url)));
+  return (body.results || []).filter(r =>
+    r.url && (!r.width || r.width >= MIN_WIDTH) && (!r.filesize || r.filesize <= MAX_BYTES) &&
+    /^(jpe?g|png|heic|webp)$/i.test(r.filetype || r.url.split('.').pop()));
+}
+
+function setWallpaper(path) {
+  const url = $.NSURL.fileURLWithPath(path);
+  const ws = $.NSWorkspace.sharedWorkspace;
+  const screens = $.NSScreen.screens;
+  for (let i = 0; i < screens.count; i++) {
+    const err = Ref();
+    if (!ws.setDesktopImageURLForScreenOptionsError(url, screens.objectAtIndex(i), $(), err)) {
+      throw new Error('could not set wallpaper: ' + ObjC.unwrap(err[0].localizedDescription));
+    }
+  }
+}
+
+function run(argv) {
+  const text = argv.join(' ').trim();
+  if (!text) return 'Usage: wallpaper "describe the wallpaper you want"';
+
+  const all = text.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter(Boolean);
+  const words = all.filter(w => !FILLER.has(w));
+  const query = words.length ? words : all;
+
+  // Try the full description, then progressively shorter ones if nothing matches.
+  let results = [];
+  for (let n = query.length; n > 0 && !results.length; n--) results = search(query.slice(0, n));
+  if (!results.length) throw new Error('No free wallpapers found for "' + text + '". Try other words.');
+
+  const pick = results[Math.floor(Math.random() * Math.min(results.length, 10))];
+  const ext = (pick.filetype || pick.url.split('.').pop()).toLowerCase();
+  const path = SAVE_DIR + '/' + pick.id + '.' + ext;
+  sh('mkdir -p ' + q(SAVE_DIR) + ' && curl -fsSL --max-time 120 -A wallpaper-cli -o ' + q(path) + ' ' + q(pick.url));
+  setWallpaper(path);
+
+  const license = (pick.license || '').toUpperCase() + ' ' + (pick.license_version || '');
+  return [
+    'Set wallpaper: ' + (pick.title || 'Untitled'),
+    'By: ' + (pick.creator || 'unknown') + '  ·  License: ' + license.trim(),
+    'Source: ' + pick.foreign_landing_url,
+    'Saved to: ' + path,
+  ].join('\n');
+}
