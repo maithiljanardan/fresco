@@ -1,9 +1,10 @@
 #!/usr/bin/osascript -l JavaScript
 // wallpaper — describe a wallpaper in plain English; previews free, openly
 // licensed images from Openverse (Wikimedia Commons + WordPress Photo Directory)
-// and sets the one you pick as the desktop picture on every screen.
+// and sets the one you pick as the desktop picture on every screen. It can also
+// set a random match without asking, once or every day.
 //
-// Usage: wallpaper "misty mountains at sunrise"
+// Usage: wallpaper "misty mountains at sunrise"   (run with no arguments for all options)
 
 ObjC.import('AppKit');
 
@@ -16,6 +17,16 @@ const MIN_WIDTH = 1920;
 const MAX_BYTES = 40 * 1024 * 1024;
 const UA = 'mac-wallpaper/1.0 (https://github.com/maithiljanardan/mac-wallpaper)';
 const MORE = '↻ Show different ones…';
+
+// Daily mode: a launchd job runs `wallpaper --random "…"` every day.
+const HOME = $.NSHomeDirectory().js;
+const LABEL = 'com.github.maithiljanardan.mac-wallpaper';
+const PLIST = HOME + '/Library/LaunchAgents/' + LABEL + '.plist';
+const LOG = HOME + '/Library/Logs/mac-wallpaper.log';
+const DAILY_DIR = SAVE_DIR + '/Daily';
+const DAILY_HOUR = 9;
+const DAILY_KEEP = 7;
+const RANDOM_PAGES = 5; // pick from the top 5 pages of matches for variety
 
 const FILLER = new Set(('a an the of with and in on at for to some me my i want need would like ' +
   'find get show give please wallpaper wallpapers background backgrounds image images picture pictures ' +
@@ -97,19 +108,40 @@ function setWallpaper(path) {
   }
 }
 
-function run(argv) {
-  const text = argv.join(' ').trim();
-  if (!text) return 'Usage: wallpaper "describe the wallpaper you want"';
-
+// Finds the description's best matches, dropping trailing words until something matches.
+function bestMatches(text) {
   const all = text.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter(Boolean);
   const words = all.filter(w => !FILLER.has(w));
   let query = words.length ? words : all;
-
-  // Try the full description, then progressively shorter ones if nothing matches.
   let results = [];
   while (query.length && !(results = search(query, 1)).length) query = query.slice(0, -1);
   if (!results.length) throw new Error('No free wallpapers found for "' + text + '". Try other words.');
+  return { query, results };
+}
 
+function download(pick, dir) {
+  const path = dir + '/' + pick.id + '.' + extOf(pick);
+  sh('mkdir -p ' + q(dir) + ' && curl -fsSL --max-time 120 -A ' + q(UA) + ' -o ' + q(path) + ' ' + q(pick.url));
+  return path;
+}
+
+function report(pick, path) {
+  const license = (pick.license || '').toUpperCase() + ' ' + (pick.license_version || '');
+  return [
+    'Set wallpaper: ' + (pick.title || 'Untitled'),
+    'By: ' + (pick.creator || 'unknown') + '  ·  License: ' + license.trim(),
+    'Source: ' + pick.foreign_landing_url,
+    'Saved to: ' + path,
+  ].join('\n');
+}
+
+function exists(path) {
+  return $.NSFileManager.defaultManager.fileExistsAtPath(path);
+}
+
+// Shows previews and sets the one the user picks.
+function pickAndSet(text) {
+  let { query, results } = bestMatches(text);
   let page = 1, pick;
   while ((pick = choose(results, text)) === MORE) {
     results = search(query, ++page);
@@ -119,16 +151,76 @@ function run(argv) {
     }
   }
   if (!pick) return 'No wallpaper set.';
-
-  const path = SAVE_DIR + '/' + pick.id + '.' + extOf(pick);
-  sh('mkdir -p ' + q(SAVE_DIR) + ' && curl -fsSL --max-time 120 -A ' + q(UA) + ' -o ' + q(path) + ' ' + q(pick.url));
+  const path = download(pick, SAVE_DIR);
   setWallpaper(path);
+  return report(pick, path);
+}
 
-  const license = (pick.license || '').toUpperCase() + ' ' + (pick.license_version || '');
-  return [
-    'Set wallpaper: ' + (pick.title || 'Untitled'),
-    'By: ' + (pick.creator || 'unknown') + '  ·  License: ' + license.trim(),
-    'Source: ' + pick.foreign_landing_url,
-    'Saved to: ' + path,
-  ].join('\n');
+// Sets a random match without asking, avoiding the recent daily ones.
+// Keeps only the last DAILY_KEEP images in DAILY_DIR so they don't pile up.
+function randomSet(text) {
+  console.log(new Date().toString());
+  const { query, results } = bestMatches(text);
+  const page = 1 + Math.floor(Math.random() * RANDOM_PAGES);
+  let pool = page === 1 ? results : search(query, page);
+  if (!pool.length) pool = results;
+  const unseen = pool.filter(r => !exists(DAILY_DIR + '/' + r.id + '.' + extOf(r)));
+  if (unseen.length) pool = unseen;
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  const path = download(pick, DAILY_DIR);
+  setWallpaper(path);
+  sh('cd ' + q(DAILY_DIR) + ' && /bin/ls -t | tail -n +' + (DAILY_KEEP + 1) + ' | while IFS= read -r f; do rm -f -- "$f"; done');
+  return report(pick, path);
+}
+
+// Absolute path of this script, for the scheduled job to run.
+function scriptPath(argv) {
+  const args = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments);
+  let p = args[args.length - argv.length - 1];
+  if (!p.startsWith('/')) p = $.NSFileManager.defaultManager.currentDirectoryPath.js + '/' + p;
+  return $(p).stringByStandardizingPath.js;
+}
+
+function startDaily(text, argv) {
+  const job = {
+    Label: LABEL,
+    ProgramArguments: ['/usr/bin/osascript', '-l', 'JavaScript', scriptPath(argv), '--random', text],
+    StartCalendarInterval: { Hour: DAILY_HOUR, Minute: 0 },
+    StandardOutPath: LOG,
+    StandardErrorPath: LOG,
+  };
+  sh('mkdir -p ' + q(HOME + '/Library/LaunchAgents'));
+  $(JSON.stringify(job)).writeToFileAtomicallyEncodingError(PLIST, true, $.NSUTF8StringEncoding, null);
+  sh('plutil -convert xml1 ' + q(PLIST) + ' && launchctl bootout gui/$(id -u)/' + LABEL + ' 2>/dev/null; ' +
+     'launchctl bootstrap gui/$(id -u) ' + q(PLIST));
+}
+
+function stopDaily() {
+  if (!exists(PLIST)) return 'No daily wallpaper is scheduled.';
+  sh('launchctl bootout gui/$(id -u)/' + LABEL + ' 2>/dev/null; rm -f ' + q(PLIST));
+  return 'Daily wallpaper stopped. Your current wallpaper stays as it is.';
+}
+
+const USAGE = [
+  'Usage:',
+  '  wallpaper "description"           preview matches and pick one',
+  '  wallpaper --random "description"  set a random match right away',
+  '  wallpaper --daily "description"   set a random match now and every day at ' + DAILY_HOUR + ':00',
+  '  wallpaper --daily off             stop the daily wallpaper',
+].join('\n');
+
+function run(argv) {
+  const mode = /^--/.test(argv[0] || '') ? argv[0] : '';
+  const text = argv.slice(mode ? 1 : 0).join(' ').trim();
+
+  if (mode === '--daily' && text === 'off') return stopDaily();
+  if (!text || (mode && mode !== '--random' && mode !== '--daily')) return USAGE;
+  if (mode === '--random') return randomSet(text);
+  if (mode === '--daily') {
+    const now = randomSet(text);
+    startDaily(text, argv);
+    return now + '\n\nA new random "' + text + '" wallpaper will be set every day at ' + DAILY_HOUR +
+      ':00 (or when your Mac next wakes up). Stop it with: wallpaper --daily off';
+  }
+  return pickAndSet(text);
 }

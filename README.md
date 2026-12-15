@@ -15,6 +15,23 @@ Source: https://wordpress.org/photos/photo/28469d739a/
 Saved to: /Users/you/Pictures/Wallpapers/44123b0c-….jpg
 ```
 
+## Random and daily wallpapers
+
+Skip the preview and let it choose for you:
+
+```bash
+wallpaper --random "ocean waves"     # set a random match right away
+wallpaper --daily "ocean waves"      # set one now, then a new one every day at 9:00
+wallpaper --daily off                # stop the daily change
+```
+
+- The daily change is a standard macOS background job (a launchd agent in `~/Library/LaunchAgents`). If your Mac is asleep at 9:00, it runs when the Mac wakes up.
+- Random picks come from the top 5 pages of matches and avoid recent daily picks.
+- Daily images go to `~/Pictures/Wallpapers/Daily/`. Only the newest 7 are kept, so they don't fill your disk. Images you pick yourself are never deleted.
+- Running `--daily` again with a new description replaces the old schedule.
+- If a daily change doesn't happen (for example, you were offline), see `~/Library/Logs/mac-wallpaper.log`.
+- The schedule runs the copy of `wallpaper` you started it from. If you move or reinstall it somewhere else, run `--daily` again.
+
 ## How it works
 
 - It drops filler words ("I want a wallpaper of…") and searches [Openverse](https://openverse.org) with what's left. If nothing matches, it retries with fewer words.
