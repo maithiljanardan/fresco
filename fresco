@@ -30,7 +30,7 @@ const OLD_PLIST = HOME + '/Library/LaunchAgents/' + OLD_LABEL + '.plist';
 const PAGE_SIZE = 20;      // results per Openverse request
 const BATCH_PAGES = 3;     // requests sent at once when looking for more previews
 const PICK_PAGES = 15;     // how far previews can page before starting over
-const RANDOM_PAGES = 5;    // random picks come from this many pages of best matches
+const RANDOM_PAGES = 10;   // random picks come from this many pages of best matches
 const PER_SCREEN = 8;      // previews shown at a time
 const MAX_BYTES = 40 * 1024 * 1024;
 const DAILY_HOUR = 9;
@@ -157,6 +157,31 @@ function usable(r) {
     /^(jpe?g|png|heic|webp)$/.test(extOf(r));
 }
 
+// Titles and names from Openverse can carry web markup and file-name clutter.
+function clean(text) {
+  return String(text || '').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/^\s*File:/i, '').replace(/\.(jpe?g|png|tiff?|webp|heic)\s*$/i, '').replace(/\s+/g, ' ').trim();
+}
+
+function tidy(r) {
+  r.title = clean(r.title);
+  r.creator = clean(r.creator);
+  return r;
+}
+
+// How many of the query's words appear in an image's title or tags (plurals count).
+function relevance(r, query) {
+  const text = (r.title + ' ' + (r.tags || []).map(t => t.name).join(' ')).toLowerCase();
+  return query.filter(w => [w, w.replace(/s$/, ''), w.replace(/es$/, '')]
+    .some(v => v.length > 2 && new RegExp('\\b' + v.replace(/[^a-z0-9]/g, '')).test(text))).length;
+}
+
+// Photos from one series share a title apart from their numbers.
+function series(r) {
+  return r.title.toLowerCase().replace(/[\d#_.,()\s-]+/g, ' ').trim();
+}
+
 const pageCache = {};
 
 // Usable results from the given pages, fetched in parallel and remembered for this run.
@@ -175,7 +200,7 @@ function fetchPages(query, orient, pages) {
       let body = null;
       try { body = JSON.parse(readText(dir + '/' + p + '.json')); } catch (e) {}
       if (body) reached = true;
-      pageCache[key(p)] = ((body && body.results) || []).filter(usable);
+      pageCache[key(p)] = ((body && body.results) || []).filter(usable).map(tidy);
     });
     sh('rm -rf ' + q(dir));
     if (!reached) throw new Error('Could not reach Openverse. Check your internet connection and try again.');
@@ -606,14 +631,26 @@ function randomSet(o) {
   let set = 0;
   for (const targets of groups(all, o.same)) {
     const need = needFor(targets, o.min), place = where(targets, all);
-    const found = fetchPages(query, need.orient, range(1, RANDOM_PAGES)).filter(r => fits(r, need));
-    let pool = found.filter(r => sameShape(r, need));
-    if (!pool.length) pool = found;
+    let pool = fetchPages(query, need.orient, range(1, RANDOM_PAGES)).filter(r => fits(r, need));
     if (!pool.length) { out.push(noneFound('found for "' + o.text + '"', need, place, searchHint(o.min))); continue; }
-    for (const prefer of [r => !used[r.id] && !savedCopy(r), r => !used[r.id]]) {
+    // Nobody checks a random pick, so prefer, in order: an image you don't have yet
+    // whose title clearly matches (at least half the words; search results also
+    // match on descriptions we can't see), then any image you don't have yet, then
+    // any not already used in this run. Shape comes last: a slightly cropped match
+    // beats a well-shaped miss.
+    const strong = r => relevance(r, query) >= Math.ceil(query.length / 2);
+    const fresh = r => !used[r.id] && !savedCopy(r);
+    for (const prefer of [r => strong(r) && fresh(r), fresh, r => !used[r.id]]) {
       if (pool.some(prefer)) { pool = pool.filter(prefer); break; }
     }
-    const pick = pool[Math.floor(Math.random() * pool.length)];
+    const shaped = pool.filter(r => sameShape(r, need));
+    if (shaped.length) pool = shaped;
+    // Pick a series first, then a photo in it, so one big series can't dominate.
+    const groups = {};
+    pool.forEach(r => (groups[series(r)] = groups[series(r)] || []).push(r));
+    const names = Object.keys(groups);
+    const group = groups[names[Math.floor(Math.random() * names.length)]];
+    const pick = group[Math.floor(Math.random() * group.length)];
     used[pick.id] = true;
     out.push(describe(place, apply(st, targets, savedCopy(pick) || download(pick, DAILY_DIR), pick)));
     set++;

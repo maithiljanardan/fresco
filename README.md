@@ -49,7 +49,7 @@ fresco --daily off                # stop the daily change
 
 - Each screen gets its own random image. Add `--same` to use one image on all screens.
 - The daily change is a standard macOS background job (a launchd agent in `~/Library/LaunchAgents`). If your Mac is asleep at 9:00, it runs when the Mac wakes up.
-- Random picks come from the top 5 pages of matches and avoid recent daily picks.
+- Random picks come from the top 10 pages of matches. They prefer images whose title clearly matches your words and that you don't have yet, and spread picks across photo series so one large series can't take over.
 - Daily images go to `~/Pictures/Wallpapers/Daily/`. Only the newest 7 per screen are kept, so they don't fill your disk. Images you pick yourself, or keep with `--keep`, are never deleted.
 - Running `--daily` again with a new description replaces the old schedule.
 - The schedule runs the copy of `fresco` you started it from. If you move or reinstall it somewhere else, run `--daily` again.
