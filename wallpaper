@@ -1,32 +1,40 @@
 #!/usr/bin/osascript -l JavaScript
 // wallpaper — describe a wallpaper in plain English; previews free, openly
 // licensed images from Openverse (Wikimedia Commons + WordPress Photo Directory)
-// and sets the one you pick as the desktop picture on every screen. It can also
-// set a random match without asking, once or every day.
+// and sets the ones you pick. Every image is at least the resolution of the
+// screen it goes on. Each screen can get its own wallpaper, or all share one.
+// It can also change wallpapers at random, once or every day.
 //
-// Usage: wallpaper "misty mountains at sunrise"   (run with no arguments for all options)
+// Run with no arguments for all options.
 
 ObjC.import('AppKit');
+ObjC.import('stdlib');
 
 const API = 'https://api.openverse.org/v1/images/';
 // Only sources whose `url` is the full-resolution original (others serve thumbnails).
 const SOURCES = 'wikimedia,wordpress';
-const SAVE_DIR = $.NSHomeDirectory().js + '/Pictures/Wallpapers';
-const PER_PAGE = 8;
-const MIN_WIDTH = 1920;
-const MAX_BYTES = 40 * 1024 * 1024;
 const UA = 'mac-wallpaper/1.0 (https://github.com/maithiljanardan/mac-wallpaper)';
-const MORE = '↻ Show different ones…';
-
-// Daily mode: a launchd job runs `wallpaper --random "…"` every day.
 const HOME = $.NSHomeDirectory().js;
+const SAVE_DIR = HOME + '/Pictures/Wallpapers';           // your picks; never deleted
+const DAILY_DIR = SAVE_DIR + '/Daily';                     // random picks; old ones deleted
+const FAV_DIR = SAVE_DIR + '/Favorites';                   // random picks you kept
+const STATE = HOME + '/Library/Application Support/mac-wallpaper/state.json';
 const LABEL = 'com.github.maithiljanardan.mac-wallpaper';
 const PLIST = HOME + '/Library/LaunchAgents/' + LABEL + '.plist';
 const LOG = HOME + '/Library/Logs/mac-wallpaper.log';
-const DAILY_DIR = SAVE_DIR + '/Daily';
+
+const PAGE_SIZE = 20;      // results per Openverse request
+const BATCH_PAGES = 3;     // requests sent at once when looking for more previews
+const PICK_PAGES = 15;     // how far previews can page before starting over
+const RANDOM_PAGES = 5;    // random picks come from this many pages of best matches
+const PER_SCREEN = 8;      // previews shown at a time
+const MAX_BYTES = 40 * 1024 * 1024;
 const DAILY_HOUR = 9;
-const DAILY_KEEP = 7;
-const RANDOM_PAGES = 5; // pick from the top 5 pages of matches for variety
+const DAILY_KEEP = 7;      // random images kept per screen
+const HISTORY = 20;        // earlier wallpapers remembered per screen, for --back
+const MORE = '↻ Show different ones…';
+const SAME = 'Same on All';
+const EACH = 'Different for Each';
 
 const FILLER = new Set(('a an the of with and in on at for to some me my i want need would like ' +
   'find get show give please wallpaper wallpapers background backgrounds image images picture pictures ' +
@@ -34,6 +42,10 @@ const FILLER = new Set(('a an the of with and in on at for to some me my i want 
 
 const app = Application.currentApplication();
 app.includeStandardAdditions = true;
+const fm = $.NSFileManager.defaultManager;
+const ws = $.NSWorkspace.sharedWorkspace;
+
+// ---------- small helpers
 
 function sh(cmd) {
   return app.doShellScript(cmd);
@@ -43,20 +55,215 @@ function q(s) { // single-quote for the shell
   return "'" + String(s).replace(/'/g, "'\\''") + "'";
 }
 
+function exists(path) {
+  return fm.fileExistsAtPath(path);
+}
+
+function readText(path) {
+  const s = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
+  return s.isNil() ? null : s.js;
+}
+
+function writeText(path, text) {
+  sh('mkdir -p ' + q(path.replace(/\/[^\/]*$/, '')));
+  $(text).writeToFileAtomicallyEncodingError(path, true, $.NSUTF8StringEncoding, null);
+}
+
+function range(from, to) {
+  const out = [];
+  for (let i = from; i <= to; i++) out.push(i);
+  return out;
+}
+
 function extOf(r) {
   return (r.filetype || r.url.split('?')[0].split('.').pop()).toLowerCase();
 }
 
-// One page of results that are usable as wallpapers ([] when the page is past the end).
-function search(words, page) {
-  console.log('Searching for "' + words.join(' ') + '"…');
-  const url = API + '?q=' + encodeURIComponent(words.join(' ')) + '&page=' + page +
-    '&source=' + SOURCES + '&aspect_ratio=wide&size=large&mature=false&page_size=' + PER_PAGE * 2;
-  const body = JSON.parse(sh('curl -sSL --max-time 30 -A ' + q(UA) + ' ' + q(url)));
-  return (body.results || []).filter(r =>
-    r.url && (!r.width || r.width >= MIN_WIDTH) && (!r.filesize || r.filesize <= MAX_BYTES) &&
-    /^(jpe?g|png|heic|webp)$/.test(extOf(r))).slice(0, PER_PAGE);
+function size(w, h) {
+  return w + '×' + h;
 }
+
+// ---------- screens
+
+// Connected screens, main screen first, with their real pixel sizes (Retina included).
+function screens() {
+  const list = [], names = {};
+  const all = $.NSScreen.screens;
+  for (let i = 0; i < all.count; i++) {
+    const s = all.objectAtIndex(i), scale = s.backingScaleFactor, f = s.frame;
+    let name = ObjC.unwrap(s.localizedName) || 'Screen ' + (i + 1);
+    names[name] = (names[name] || 0) + 1;
+    if (names[name] > 1) name += ' #' + names[name]; // two identical monitors
+    list.push({ name, screen: s, w: Math.round(f.size.width * scale), h: Math.round(f.size.height * scale) });
+  }
+  return list;
+}
+
+// What an image must be to look sharp on all of `targets`: at least as big as the
+// largest of them (and --min), and preferably shaped like the first one.
+function needFor(targets, min) {
+  const w = Math.max(...targets.map(t => t.w), min ? min.w : 0);
+  const h = Math.max(...targets.map(t => t.h), min ? min.h : 0);
+  const aspect = targets[0].w / targets[0].h;
+  return { w, h, aspect, orient: aspect >= 1 ? 'wide' : 'tall' };
+}
+
+function fits(r, need) {
+  return r.width >= need.w && r.height >= need.h;
+}
+
+function sameShape(r, need) {
+  return Math.abs(Math.log(r.width / r.height / need.aspect)) < Math.log(1.2);
+}
+
+// Images that fit, best-shaped first (keeping search order within each group).
+function ranked(results, need) {
+  const f = results.filter(r => fits(r, need));
+  return f.filter(r => sameShape(r, need)).concat(f.filter(r => !sameShape(r, need)));
+}
+
+function where(targets, all) {
+  if (all.length === 1) return 'Your screen';
+  return targets.length === 1 ? targets[0].name : 'All screens';
+}
+
+// Groups of screens that share one image.
+function groups(all, same) {
+  return same || all.length === 1 ? [all] : all.map(s => [s]);
+}
+
+function noneFound(text, need, place, min) {
+  return place + ': no free images of at least ' + size(need.w, need.h) + ' found for "' + text +
+    '". Try a broader description' + (min ? ' or a smaller --min' : '') + '.';
+}
+
+// ---------- search
+
+function keywords(text) {
+  const all = text.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter(Boolean);
+  const words = all.filter(w => !FILLER.has(w));
+  return words.length ? words : all;
+}
+
+function usable(r) {
+  return r.url && r.width && r.height && (!r.filesize || r.filesize <= MAX_BYTES) &&
+    /^(jpe?g|png|heic|webp)$/.test(extOf(r));
+}
+
+const pageCache = {};
+
+// Usable results from the given pages, fetched in parallel and remembered for this run.
+function fetchPages(query, orient, pages) {
+  const key = p => query.join(' ') + '|' + orient + '|' + p;
+  const todo = pages.filter(p => !(key(p) in pageCache));
+  if (todo.length) {
+    console.log('Searching for "' + query.join(' ') + '"…');
+    const dir = sh('mktemp -d -t wallpaper');
+    const parts = todo.map(p => '-o ' + q(dir + '/' + p + '.json') + ' ' + q(API +
+      '?q=' + encodeURIComponent(query.join(' ')) + '&page=' + p + '&page_size=' + PAGE_SIZE +
+      '&source=' + SOURCES + '&aspect_ratio=' + orient + '&size=large&mature=false'));
+    sh('curl -sSL -Z --max-time 45 -A ' + q(UA) + ' ' + parts.join(' ') + '; true');
+    let reached = false;
+    todo.forEach(p => {
+      let body = null;
+      try { body = JSON.parse(readText(dir + '/' + p + '.json')); } catch (e) {}
+      if (body) reached = true;
+      pageCache[key(p)] = ((body && body.results) || []).filter(usable);
+    });
+    sh('rm -rf ' + q(dir));
+    if (!reached) throw new Error('Could not reach Openverse. Check your internet connection and try again.');
+  }
+  const seen = {}, out = [];
+  pages.forEach(p => pageCache[key(p)].forEach(r => {
+    if (!seen[r.id]) { seen[r.id] = true; out.push(r); }
+  }));
+  return out;
+}
+
+// The description's keywords, dropping trailing words until something matches.
+function bestQuery(text, orient) {
+  let query = keywords(text);
+  while (query.length && !fetchPages(query, orient, [1]).length) query = query.slice(0, -1);
+  if (!query.length) throw new Error('No free wallpapers found for "' + text + '". Try other words.');
+  return query;
+}
+
+function download(r, dir) {
+  const path = dir + '/' + r.id + '.' + extOf(r);
+  sh('mkdir -p ' + q(dir) + ' && { [ -s ' + q(path) + ' ] || curl -fsSL --max-time 120 -A ' + q(UA) +
+     ' -o ' + q(path) + ' ' + q(r.url) + '; }');
+  return path;
+}
+
+// ---------- wallpaper state (what this tool set on each screen, for --back/--keep/--info)
+
+function loadState() {
+  let st = null;
+  try { st = JSON.parse(readText(STATE)); } catch (e) {}
+  st = st || {};
+  st.screens = st.screens || {};
+  return st;
+}
+
+function saveState(st) {
+  writeText(STATE, JSON.stringify(st, null, 2));
+}
+
+const wanted = {}; // screen name -> { t, path } set during this run, checked by settle()
+
+function setOn(t, path) {
+  const err = Ref();
+  if (!ws.setDesktopImageURLForScreenOptionsError($.NSURL.fileURLWithPath(path), t.screen, $(), err)) {
+    throw new Error('Could not set the wallpaper: ' + ObjC.unwrap(err[0].localizedDescription));
+  }
+  wanted[t.name] = { t, path };
+}
+
+// macOS applies wallpapers in the background, and a change made right after
+// another can be lost. Check every screen we changed and set it again if needed.
+function settle() {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const wrong = Object.keys(wanted).map(k => wanted[k]).filter(w => shownOn(w.t.screen) !== w.path);
+    if (!wrong.length && attempt > 0) return;
+    delay(0.7);
+    wrong.forEach(w => setOn(w.t, w.path));
+  }
+}
+
+function shownOn(screen) {
+  const url = ws.desktopImageURLForScreen(screen);
+  return url.isNil() ? '' : url.path.js;
+}
+
+// Sets `path` on each target and records it, pushing what was there onto the history.
+function apply(st, targets, path, r) {
+  const entry = {
+    path, title: r.title || 'Untitled', creator: r.creator || 'unknown',
+    license: ((r.license || '').toUpperCase() + ' ' + (r.license_version || '')).trim(),
+    source: r.foreign_landing_url, width: r.width, height: r.height,
+  };
+  targets.forEach(t => {
+    const rec = st.screens[t.name] || (st.screens[t.name] = { history: [] });
+    const was = shownOn(t.screen);
+    // What was showing, even if it was set some other way, so --back can return to it.
+    const prev = rec.current && rec.current.path === was ? rec.current : was ? { path: was, title: 'Earlier wallpaper' } : null;
+    if (prev && prev.path !== path) rec.history = [prev].concat(rec.history).slice(0, HISTORY);
+    setOn(t, path);
+    rec.current = entry;
+  });
+  return entry;
+}
+
+function describe(place, e) {
+  return [
+    place + ': ' + e.title + (e.width ? '  (' + size(e.width, e.height) + ')' : ''),
+    e.creator ? '  By: ' + e.creator + '  ·  License: ' + e.license : '',
+    e.source ? '  Source: ' + e.source : '',
+    '  File: ' + e.path,
+  ].filter(Boolean).join('\n');
+}
+
+// ---------- choosing with previews
 
 // A small version of the image for previewing. Wikimedia serves resized copies;
 // WordPress originals are already ~2048 px, so those are used as they are.
@@ -67,130 +274,209 @@ function previewUrl(r) {
 
 function label(r, i) {
   const title = (r.title || 'Untitled').replace(/\s+/g, ' ');
-  return (i + 1) + '. ' + (title.length > 60 ? title.slice(0, 59) + '…' : title) +
-    (r.width ? '  (' + r.width + '×' + r.height + ')' : '');
+  return (i + 1) + '. ' + (title.length > 60 ? title.slice(0, 59) + '…' : title) + '  (' + size(r.width, r.height) + ')';
 }
 
 // Downloads previews, opens them in Quick Look, and asks which one to use.
 // Returns the chosen result, MORE, or null if cancelled.
-function choose(results, text) {
+function choose(results, prompt) {
   console.log('Loading ' + results.length + ' previews…');
   const dir = sh('mktemp -d -t wallpaper');
   const files = results.map((r, i) => dir + '/' + label(r, i).replace(/[\/:]/g, '-') + '.jpg');
   sh('curl -fsSL -Z --max-time 60 -A ' + q(UA) + ' ' +
      results.map((r, i) => '-o ' + q(files[i]) + ' ' + q(previewUrl(r))).join(' ') + '; true');
-  const shown = files.filter(f => $.NSFileManager.defaultManager.fileExistsAtPath(f));
+  const shown = files.filter(exists);
   const pid = shown.length ? sh('qlmanage -p ' + shown.map(q).join(' ') + ' >/dev/null 2>&1 & echo $!') : '';
   try {
     app.activate();
-    const picked = app.chooseFromList(results.map(label).concat(MORE), {
-      withTitle: 'wallpaper',
-      withPrompt: 'Results for "' + text + '". Preview them in the Quick Look window (use the arrows), then pick one:',
-      okButtonName: 'Set as Wallpaper',
+    const labels = results.map(label);
+    const picked = app.chooseFromList(labels.concat(MORE), {
+      withTitle: 'wallpaper', withPrompt: prompt, okButtonName: 'Set as Wallpaper',
     });
     if (!picked) return null;
-    return picked[0] === MORE ? MORE : results[results.map(label).indexOf(picked[0])];
+    return picked[0] === MORE ? MORE : results[labels.indexOf(picked[0])];
   } finally {
     if (pid) sh('kill ' + pid + ' 2>/dev/null; true');
     sh('rm -rf ' + q(dir));
   }
 }
 
-function setWallpaper(path) {
-  const url = $.NSURL.fileURLWithPath(path);
-  const ws = $.NSWorkspace.sharedWorkspace;
-  const screens = $.NSScreen.screens;
-  for (let i = 0; i < screens.count; i++) {
-    const err = Ref();
-    if (!ws.setDesktopImageURLForScreenOptionsError(url, screens.objectAtIndex(i), $(), err)) {
-      throw new Error('could not set wallpaper: ' + ObjC.unwrap(err[0].localizedDescription));
+// Pages through previews of images big enough for `need` until one is picked.
+// Returns the pick, null if cancelled, or undefined if nothing fits.
+function pickFor(query, text, need, place) {
+  const list = [], ids = {};
+  let page = 0, end = false, shown = 0;
+  for (;;) {
+    while (!end && list.length < shown + PER_SCREEN && page < PICK_PAGES) {
+      const pages = range(page + 1, page + BATCH_PAGES);
+      page += BATCH_PAGES;
+      const got = fetchPages(query, need.orient, pages);
+      if (got.length < PAGE_SIZE * BATCH_PAGES / 2) end = true; // past the last page
+      ranked(got, need).forEach(r => { if (!ids[r.id]) { ids[r.id] = true; list.push(r); } });
     }
+    if (!list.length) return undefined;
+    if (shown >= list.length) shown = 0; // seen them all: start over
+    const pick = choose(list.slice(shown, shown + PER_SCREEN),
+      (place === 'Your screen' ? '' : place + ' — ') + 'images of at least ' + size(need.w, need.h) +
+      ' for "' + text + '". Preview them in the Quick Look window (use the arrow keys), then pick one:');
+    if (pick !== MORE) return pick;
+    shown += PER_SCREEN;
   }
 }
 
-// Finds the description's best matches, dropping trailing words until something matches.
-function bestMatches(text) {
-  const all = text.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter(Boolean);
-  const words = all.filter(w => !FILLER.has(w));
-  let query = words.length ? words : all;
-  let results = [];
-  while (query.length && !(results = search(query, 1)).length) query = query.slice(0, -1);
-  if (!results.length) throw new Error('No free wallpapers found for "' + text + '". Try other words.');
-  return { query, results };
-}
-
-function download(pick, dir) {
-  const path = dir + '/' + pick.id + '.' + extOf(pick);
-  sh('mkdir -p ' + q(dir) + ' && curl -fsSL --max-time 120 -A ' + q(UA) + ' -o ' + q(path) + ' ' + q(pick.url));
-  return path;
-}
-
-function report(pick, path) {
-  const license = (pick.license || '').toUpperCase() + ' ' + (pick.license_version || '');
-  return [
-    'Set wallpaper: ' + (pick.title || 'Untitled'),
-    'By: ' + (pick.creator || 'unknown') + '  ·  License: ' + license.trim(),
-    'Source: ' + pick.foreign_landing_url,
-    'Saved to: ' + path,
-  ].join('\n');
-}
-
-function exists(path) {
-  return $.NSFileManager.defaultManager.fileExistsAtPath(path);
-}
-
-// Shows previews and sets the one the user picks.
-function pickAndSet(text) {
-  let { query, results } = bestMatches(text);
-  let page = 1, pick;
-  while ((pick = choose(results, text)) === MORE) {
-    results = search(query, ++page);
-    if (!results.length) { // ran out: start over from the best matches
-      page = 1;
-      results = search(query, page);
+function pickAndSet(o) {
+  const all = screens();
+  let same = o.same;
+  if (all.length > 1 && !same) {
+    app.activate();
+    try {
+      same = app.displayDialog('You have ' + all.length + ' screens. Use the same wallpaper on all of them, ' +
+        'or a different one for each?', { withTitle: 'wallpaper', buttons: ['Cancel', SAME, EACH],
+        defaultButton: EACH, cancelButton: 'Cancel' }).buttonReturned === SAME;
+    } catch (e) {
+      return 'No wallpaper set.';
     }
   }
-  if (!pick) return 'No wallpaper set.';
-  const path = download(pick, SAVE_DIR);
-  setWallpaper(path);
-  return report(pick, path);
+  const query = bestQuery(o.text, needFor(all, o.min).orient);
+  const st = loadState(), out = [];
+  for (const targets of groups(all, same)) {
+    const need = needFor(targets, o.min), place = where(targets, all);
+    const pick = pickFor(query, o.text, need, place);
+    if (pick === null) break; // cancelled: leave the remaining screens alone
+    if (!pick) { out.push(noneFound(o.text, need, place, o.min)); continue; }
+    const e = apply(st, targets, download(pick, SAVE_DIR), pick);
+    saveState(st);
+    out.push(describe(place, e));
+  }
+  return out.join('\n\n') || 'No wallpaper set.';
 }
 
-// Sets a random match without asking, avoiding the recent daily ones.
-// Keeps only the last DAILY_KEEP images in DAILY_DIR so they don't pile up.
-function randomSet(text) {
+// ---------- random, daily and the everyday controls
+
+// Sets a random image on each screen (or one on all with `same`), avoiding recent
+// daily picks. Remembers the settings for --next and keeps only recent daily images.
+function randomSet(o) {
   console.log(new Date().toString());
-  const { query, results } = bestMatches(text);
-  const page = 1 + Math.floor(Math.random() * RANDOM_PAGES);
-  let pool = page === 1 ? results : search(query, page);
-  if (!pool.length) pool = results;
-  const unseen = pool.filter(r => !exists(DAILY_DIR + '/' + r.id + '.' + extOf(r)));
-  if (unseen.length) pool = unseen;
-  const pick = pool[Math.floor(Math.random() * pool.length)];
-  const path = download(pick, DAILY_DIR);
-  setWallpaper(path);
-  sh('cd ' + q(DAILY_DIR) + ' && /bin/ls -t | tail -n +' + (DAILY_KEEP + 1) + ' | while IFS= read -r f; do rm -f -- "$f"; done');
-  return report(pick, path);
+  const all = screens(), st = loadState(), out = [], used = {};
+  st.random = { text: o.text, same: !!o.same, min: o.min || null };
+  const query = bestQuery(o.text, needFor(all, o.min).orient);
+  let set = 0;
+  for (const targets of groups(all, o.same)) {
+    const need = needFor(targets, o.min), place = where(targets, all);
+    const found = fetchPages(query, need.orient, range(1, RANDOM_PAGES)).filter(r => fits(r, need));
+    let pool = found.filter(r => sameShape(r, need));
+    if (!pool.length) pool = found;
+    if (!pool.length) { out.push(noneFound(o.text, need, place, o.min)); continue; }
+    for (const prefer of [r => !used[r.id] && !exists(DAILY_DIR + '/' + r.id + '.' + extOf(r)), r => !used[r.id]]) {
+      if (pool.some(prefer)) { pool = pool.filter(prefer); break; }
+    }
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    used[pick.id] = true;
+    out.push(describe(place, apply(st, targets, download(pick, DAILY_DIR), pick)));
+    set++;
+  }
+  saveState(st);
+  pruneDaily(st, all.length);
+  if (!set) throw new Error(out.join('\n'));
+  return out.join('\n\n');
 }
+
+// Deletes all but the newest DAILY_KEEP random images per screen, never one that is showing.
+function pruneDaily(st, screenCount) {
+  if (!exists(DAILY_DIR)) return;
+  const showing = new Set(Object.keys(st.screens).map(k => st.screens[k].current && st.screens[k].current.path));
+  sh('cd ' + q(DAILY_DIR) + ' && /bin/ls -t').split(/[\r\n]+/).filter(Boolean)
+    .slice(DAILY_KEEP * screenCount)
+    .map(f => DAILY_DIR + '/' + f)
+    .filter(p => !showing.has(p))
+    .forEach(p => fm.removeItemAtPathError(p, null));
+}
+
+function next() {
+  const st = loadState();
+  if (!st.random) throw new Error('Nothing to repeat yet. First run: wallpaper --random "description" (or --daily).');
+  return randomSet(st.random);
+}
+
+function back() {
+  const st = loadState(), out = [];
+  screens().forEach(t => {
+    const rec = st.screens[t.name];
+    while (rec && rec.history.length) {
+      const prev = rec.history.shift();
+      if (exists(prev.path)) {
+        setOn(t, prev.path);
+        rec.current = prev;
+        return out.push(describe(t.name, prev));
+      }
+    }
+    out.push(t.name + ': no earlier wallpaper to go back to.');
+  });
+  saveState(st);
+  return out.join('\n\n');
+}
+
+// Moves the random images now showing into Favorites, so they are never deleted.
+function keep() {
+  const st = loadState(), out = [], moved = {};
+  screens().forEach(t => {
+    const rec = st.screens[t.name], path = shownOn(t.screen);
+    if (!rec || !rec.current || rec.current.path !== path) return out.push(t.name + ': no details saved for this wallpaper, nothing to keep.');
+    if (!path.startsWith(DAILY_DIR + '/')) return out.push(t.name + ': already kept in ' + path.replace(/\/[^\/]*$/, '') + '.');
+    if (!moved[path]) {
+      moved[path] = FAV_DIR + '/' + path.split('/').pop();
+      sh('mkdir -p ' + q(FAV_DIR));
+      if (!exists(moved[path])) fm.moveItemAtPathToPathError(path, moved[path], null);
+    }
+    setOn(t, moved[path]); // the file moved, so point the screen at its new place
+    out.push(t.name + ': kept "' + rec.current.title + '" in ' + FAV_DIR + '.');
+  });
+  Object.keys(st.screens).forEach(k => {
+    const rec = st.screens[k];
+    [rec.current].concat(rec.history).forEach(e => { if (e && moved[e.path]) e.path = moved[e.path]; });
+  });
+  saveState(st);
+  return out.join('\n');
+}
+
+function info() {
+  const st = loadState(), out = [];
+  screens().forEach(t => {
+    const rec = st.screens[t.name], path = shownOn(t.screen);
+    const place = t.name + ' [' + size(t.w, t.h) + ']';
+    out.push(rec && rec.current && rec.current.path === path ? describe(place, rec.current)
+      : place + ': ' + (path || 'unknown') + '\n  (no details saved for this one)');
+  });
+  if (exists(PLIST)) {
+    const args = JSON.parse(sh('plutil -extract ProgramArguments json -o - ' + q(PLIST)));
+    out.push('Daily: "' + args[args.length - 1] + '" every day at ' + DAILY_HOUR + ':00' +
+      (args.includes('--same') ? ', same image on all screens' : '') + '. Stop with: wallpaper --daily off');
+  } else {
+    out.push('Daily: off');
+  }
+  return out.join('\n\n');
+}
+
+// ---------- daily schedule
 
 // Absolute path of this script, for the scheduled job to run.
 function scriptPath(argv) {
   const args = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments);
   let p = args[args.length - argv.length - 1];
-  if (!p.startsWith('/')) p = $.NSFileManager.defaultManager.currentDirectoryPath.js + '/' + p;
+  if (!p.startsWith('/')) p = fm.currentDirectoryPath.js + '/' + p;
   return $(p).stringByStandardizingPath.js;
 }
 
-function startDaily(text, argv) {
+function startDaily(o, argv) {
   const job = {
     Label: LABEL,
-    ProgramArguments: ['/usr/bin/osascript', '-l', 'JavaScript', scriptPath(argv), '--random', text],
+    ProgramArguments: ['/usr/bin/osascript', '-l', 'JavaScript', scriptPath(argv), '--random']
+      .concat(o.same ? ['--same'] : [], o.min ? ['--min', o.min.w + 'x' + o.min.h] : [], [o.text]),
     StartCalendarInterval: { Hour: DAILY_HOUR, Minute: 0 },
     StandardOutPath: LOG,
     StandardErrorPath: LOG,
   };
-  sh('mkdir -p ' + q(HOME + '/Library/LaunchAgents'));
-  $(JSON.stringify(job)).writeToFileAtomicallyEncodingError(PLIST, true, $.NSUTF8StringEncoding, null);
+  writeText(PLIST, JSON.stringify(job));
   sh('plutil -convert xml1 ' + q(PLIST) + ' && launchctl bootout gui/$(id -u)/' + LABEL + ' 2>/dev/null; ' +
      'launchctl bootstrap gui/$(id -u) ' + q(PLIST));
 }
@@ -198,29 +484,76 @@ function startDaily(text, argv) {
 function stopDaily() {
   if (!exists(PLIST)) return 'No daily wallpaper is scheduled.';
   sh('launchctl bootout gui/$(id -u)/' + LABEL + ' 2>/dev/null; rm -f ' + q(PLIST));
-  return 'Daily wallpaper stopped. Your current wallpaper stays as it is.';
+  return 'Daily wallpaper stopped. Your current wallpapers stay as they are.';
 }
+
+// ---------- command line
 
 const USAGE = [
   'Usage:',
-  '  wallpaper "description"           preview matches and pick one',
-  '  wallpaper --random "description"  set a random match right away',
-  '  wallpaper --daily "description"   set a random match now and every day at ' + DAILY_HOUR + ':00',
-  '  wallpaper --daily off             stop the daily wallpaper',
+  '  wallpaper "description"           preview matches and pick (per screen, or one for all)',
+  '  wallpaper --random "description"  set random matches right away',
+  '  wallpaper --daily "description"   set random matches now and every day at ' + DAILY_HOUR + ':00',
+  '  wallpaper --daily off             stop the daily change',
+  '  wallpaper --next                  new random wallpapers, same settings as last --random/--daily',
+  '  wallpaper --back                  go back to the previous wallpaper on each screen',
+  '  wallpaper --keep                  keep the random wallpapers now showing (never auto-deleted)',
+  '  wallpaper --info                  show what is on each screen, with credits',
+  '',
+  'Options for picking, --random and --daily:',
+  '  --same            use one image on all screens (default: a different one per screen)',
+  '  --min 3840x2160   only use images at least this size (they always fit your screens too)',
 ].join('\n');
 
-function run(argv) {
-  const mode = /^--/.test(argv[0] || '') ? argv[0] : '';
-  const text = argv.slice(mode ? 1 : 0).join(' ').trim();
+const MODES = ['--random', '--daily', '--next', '--back', '--keep', '--info'];
 
-  if (mode === '--daily' && text === 'off') return stopDaily();
-  if (!text || (mode && mode !== '--random' && mode !== '--daily')) return USAGE;
-  if (mode === '--random') return randomSet(text);
-  if (mode === '--daily') {
-    const now = randomSet(text);
-    startDaily(text, argv);
-    return now + '\n\nA new random "' + text + '" wallpaper will be set every day at ' + DAILY_HOUR +
-      ':00 (or when your Mac next wakes up). Stop it with: wallpaper --daily off';
+function parseArgs(argv) {
+  const o = { mode: '', same: false, min: null, text: '' };
+  const words = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--same') o.same = true;
+    else if (a === '--min') {
+      const m = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(argv[++i] || '');
+      if (!m) throw new Error('--min needs a size like 3840x2160.');
+      o.min = { w: +m[1], h: +m[2] };
+    } else if (a.startsWith('--')) {
+      if (!MODES.includes(a)) throw new Error('Unknown option ' + a + '.\n\n' + USAGE);
+      if (o.mode) throw new Error('Use only one of ' + MODES.join(', ') + '.');
+      o.mode = a;
+    } else words.push(a);
   }
-  return pickAndSet(text);
+  o.text = words.join(' ').trim();
+  return o;
+}
+
+function main(argv) {
+  const o = parseArgs(argv);
+  switch (o.mode) {
+    case '--next': return next();
+    case '--back': return back();
+    case '--keep': return keep();
+    case '--info': return info();
+  }
+  if (o.mode === '--daily' && o.text === 'off') return stopDaily();
+  if (!o.text) return USAGE;
+  if (o.mode === '--random') return randomSet(o);
+  if (o.mode === '--daily') {
+    const now = randomSet(o);
+    startDaily(o, argv);
+    return now + '\n\nNew random "' + o.text + '" wallpapers will be set every day at ' + DAILY_HOUR +
+      ':00 (or when your Mac next wakes up). Stop with: wallpaper --daily off';
+  }
+  return pickAndSet(o);
+}
+
+function run(argv) {
+  try {
+    const result = main(argv);
+    settle();
+    return result;
+  } catch (e) {
+    console.log(e.message); // to stderr, then exit with an error status
+    $.exit(1);
+  }
 }

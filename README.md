@@ -1,18 +1,18 @@
 # mac-wallpaper
 
-Describe the wallpaper you want in plain English. This command shows you up to 8 free, openly licensed images that match, and sets the one you pick as your Mac's desktop picture.
+Describe the wallpaper you want in plain English. This command shows you free, openly licensed images that match and sets the ones you pick as your Mac's desktop picture. Every image is at least the resolution of the screen it goes on, so it stays sharp, Retina screens included. With several screens, each can have its own wallpaper or all can share one.
 
 ```bash
 wallpaper "misty mountains at sunrise"
 ```
 
-Previews open in a Quick Look window (use the arrow keys to flip through them). A list asks which one you want: pick one and click **Set as Wallpaper**, choose **Show different ones…** for the next batch, or **Cancel** to leave your wallpaper alone. After you pick one, it prints:
+With more than one screen, it first asks whether you want the **same wallpaper on all** screens or a **different one for each**. Then previews open in a Quick Look window (use the arrow keys to flip through them). A list asks which one you want: pick one and click **Set as Wallpaper**, choose **Show different ones…** for the next batch, or **Cancel** to stop. For "different for each", it asks once per screen, showing only images big enough for that screen. When you're done, it prints the credits:
 
 ```
-Set wallpaper: A calm twilight landscape with misty distant mountains…
-By: tejassuthar2547  ·  License: CC0 1.0
-Source: https://wordpress.org/photos/photo/28469d739a/
-Saved to: /Users/you/Pictures/Wallpapers/44123b0c-….jpg
+DELL S2240L: File:Boathouse on a mountain lake (Unsplash).jpg  (4513×3009)
+  By: Luca Bravo lucabravo  ·  License: CC0 1.0
+  Source: https://commons.wikimedia.org/w/index.php?curid=61911519
+  File: /Users/you/Pictures/Wallpapers/d8fc343a-8464-40d4-87eb-11788743e49f.jpg
 ```
 
 ## Random and daily wallpapers
@@ -20,24 +20,44 @@ Saved to: /Users/you/Pictures/Wallpapers/44123b0c-….jpg
 Skip the preview and let it choose for you:
 
 ```bash
-wallpaper --random "ocean waves"     # set a random match right away
-wallpaper --daily "ocean waves"      # set one now, then a new one every day at 9:00
+wallpaper --random "ocean waves"     # set random matches right away
+wallpaper --daily "ocean waves"      # set them now, then new ones every day at 9:00
 wallpaper --daily off                # stop the daily change
 ```
 
+- Each screen gets its own random image. Add `--same` to use one image on all screens.
 - The daily change is a standard macOS background job (a launchd agent in `~/Library/LaunchAgents`). If your Mac is asleep at 9:00, it runs when the Mac wakes up.
 - Random picks come from the top 5 pages of matches and avoid recent daily picks.
-- Daily images go to `~/Pictures/Wallpapers/Daily/`. Only the newest 7 are kept, so they don't fill your disk. Images you pick yourself are never deleted.
+- Daily images go to `~/Pictures/Wallpapers/Daily/`. Only the newest 7 per screen are kept, so they don't fill your disk. Images you pick yourself, or keep with `--keep`, are never deleted.
 - Running `--daily` again with a new description replaces the old schedule.
 - If a daily change doesn't happen (for example, you were offline), see `~/Library/Logs/mac-wallpaper.log`.
 - The schedule runs the copy of `wallpaper` you started it from. If you move or reinstall it somewhere else, run `--daily` again.
+
+## Everyday controls
+
+```bash
+wallpaper --next    # new random wallpapers now, with the same settings as your last --random or --daily
+wallpaper --back    # go back to the previous wallpaper on each screen (up to 20 steps)
+wallpaper --keep    # keep the random wallpapers now showing; moves them to ~/Pictures/Wallpapers/Favorites
+wallpaper --info    # what's on each screen, with title, photographer, license and link, and the daily schedule
+```
+
+`--back` also returns to a wallpaper you had before using this tool, or one you set in System Settings.
+
+## Resolution and screens
+
+- The tool checks which screens are connected every time it runs and how many pixels each one really has. It only uses images at least that big, so plugging in a new monitor just works.
+- Among images that are big enough, it prefers ones shaped like the screen, so they aren't heavily cropped.
+- With one image on all screens (`--same`), the image must be big enough for the largest screen.
+- `--min WIDTHxHEIGHT` raises the minimum for everything, for example `--min 3840x2160` for 4K and up. It works with picking, `--random` and `--daily`.
+- If nothing big enough matches, it says so instead of using a blurry image. Try a broader description or a smaller `--min`.
 
 ## How it works
 
 - It drops filler words ("I want a wallpaper of…") and searches [Openverse](https://openverse.org) with what's left. If nothing matches, it retries with fewer words.
 - It only uses Wikimedia Commons and the WordPress Photo Directory, because those serve full-resolution originals. Every image there is Creative Commons licensed or public domain.
-- It keeps landscape images at least 1920 px wide, with mature content off, and shows the best 8 matches. Previews are small copies; the full-resolution image is downloaded only for the one you pick.
-- It saves your pick to `~/Pictures/Wallpapers/`, sets it on every screen, and prints the creator, license and source so you can credit the photographer.
+- Mature content is off. Previews are small copies; the full-resolution image is downloaded only for the ones you pick.
+- Your picks are saved to `~/Pictures/Wallpapers/`. What's on each screen is recorded in `~/Library/Application Support/mac-wallpaper/state.json`, for `--back`, `--keep` and `--info`.
 
 ## Install
 
@@ -47,13 +67,13 @@ It's a single file that runs on macOS's built-in `osascript` (JavaScript for Aut
 sudo mkdir -p /usr/local/bin && sudo curl -fsSL https://raw.githubusercontent.com/maithiljanardan/mac-wallpaper/main/wallpaper -o /usr/local/bin/wallpaper && sudo chmod +x /usr/local/bin/wallpaper
 ```
 
-Or clone the repo and run `./wallpaper "…"`.
+Run the same command again to update. Or clone the repo and run `./wallpaper "…"`.
 
 ## Tips and limits
 
 - The search matches keywords, not meaning. Concrete nouns work best: "red autumn forest" beats "something cozy".
-- On recent macOS versions with several Spaces, only the current Space changes.
-- An API key isn't needed. Openverse rate-limits anonymous use, which is plenty for personal use.
+- On recent macOS versions with several Spaces, only the Space showing on each screen changes.
+- An API key isn't needed. Openverse allows 100 searches a minute and 1,000 a day without one, which is plenty for personal use.
 
 ## License
 
