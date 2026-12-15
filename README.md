@@ -38,11 +38,14 @@ wallpaper --daily off                # stop the daily change
 ```bash
 wallpaper --next    # new random wallpapers now, with the same settings as your last --random or --daily
 wallpaper --back    # go back to the previous wallpaper on each screen (up to 20 steps)
-wallpaper --keep    # keep the random wallpapers now showing; moves them to ~/Pictures/Wallpapers/Favorites
+wallpaper --keep    # add the wallpapers now showing to your favorites (~/Pictures/Wallpapers/Favorites)
+wallpaper --favorite  # pick from your favorites, in the same picker window
 wallpaper --info    # what's on each screen, with title, photographer, license and link, and the daily schedule
 ```
 
-`--back` also returns to a wallpaper you had before using this tool, or one you set in System Settings.
+- `--back` also returns to a wallpaper you had before using this tool, or one you set in System Settings.
+- Favorites are never deleted. `--favorite` works like picking from a search: same or different per screen, only showing images big enough for each screen, and it accepts `--same` and `--min`.
+- You can also drop your own images into the Favorites folder; they show up by file name.
 
 ## Resolution and screens
 

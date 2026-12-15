@@ -132,9 +132,12 @@ function groups(all, same) {
   return same || all.length === 1 ? [all] : all.map(s => [s]);
 }
 
-function noneFound(text, need, place, min) {
-  return place + ': no free images of at least ' + size(need.w, need.h) + ' found for "' + text +
-    '". Try a broader description' + (min ? ' or a smaller --min' : '') + '.';
+function noneFound(what, need, place, hint) {
+  return place + ': no images of at least ' + size(need.w, need.h) + ' ' + what + '. ' + hint + '.';
+}
+
+function searchHint(min) {
+  return 'Try a broader description' + (min ? ' or a smaller --min' : '');
 }
 
 // ---------- search
@@ -237,7 +240,7 @@ function shownOn(screen) {
 
 // Sets `path` on each target and records it, pushing what was there onto the history.
 function apply(st, targets, path, r) {
-  const entry = {
+  const entry = r.entry ? Object.assign({}, r.entry, { path }) : {
     path, title: r.title || 'Untitled', creator: r.creator || 'unknown',
     license: ((r.license || '').toUpperCase() + ' ' + (r.license_version || '')).trim(),
     source: r.foreign_landing_url, width: r.width, height: r.height,
@@ -336,8 +339,12 @@ function choose(results, prompt, aspect) {
   status('Loading ' + results.length + ' previews…');
   const dir = sh('mktemp -d -t wallpaper');
   const files = results.map((r, i) => dir + '/' + i + '.jpg');
-  sh('curl -fsSL -Z --max-time 60 -A ' + q(UA) + ' ' +
-     results.map((r, i) => '-o ' + q(files[i]) + ' ' + q(previewUrl(r))).join(' ') + '; true');
+  const online = results.map((r, i) => i).filter(i => !results[i].local);
+  const local = results.map((r, i) => i).filter(i => results[i].local);
+  if (online.length) sh('curl -fsSL -Z --max-time 60 -A ' + q(UA) + ' ' +
+     online.map(i => '-o ' + q(files[i]) + ' ' + q(previewUrl(results[i]))).join(' ') + '; true');
+  if (local.length) sh(local.map(i => 'sips -s format jpeg -Z 960 ' + q(results[i].path) + ' --out ' +
+     q(files[i]) + ' >/dev/null 2>&1').join('; ') + '; true');
   try {
     const picker = buildPicker(results, files, prompt, aspect);
     hideStatus();
@@ -461,31 +468,98 @@ function buildPicker(results, files, prompt, aspect) {
   return picker;
 }
 
-// Pages through previews of images big enough for `need` until one is picked.
-// Returns the pick, null if cancelled, or undefined if nothing fits.
-function pickFor(query, text, need, place) {
+// Search results a few pages at a time, for one screen; null once there are no more.
+function searchSource(query) {
+  let page = 0, end = false;
+  return need => {
+    if (end || page >= PICK_PAGES) return null;
+    const got = fetchPages(query, need.orient, range(page + 1, page + BATCH_PAGES));
+    page += BATCH_PAGES;
+    if (got.length < PAGE_SIZE * BATCH_PAGES / 2) end = true; // past the last page
+    return got;
+  };
+}
+
+// All of `items` at once.
+function fixedSource(items) {
+  let done = false;
+  return () => done ? null : (done = true, items);
+}
+
+// Pages through previews of images from `source` big enough for `need` until one
+// is picked. Returns the pick, null if cancelled, or undefined if nothing fits.
+function pickFor(source, need, place, what) {
   const list = [], ids = {};
-  let page = 0, end = false, shown = 0;
+  let end = false, shown = 0;
   for (;;) {
-    while (!end && list.length < shown + PER_SCREEN && page < PICK_PAGES) {
-      const pages = range(page + 1, page + BATCH_PAGES);
-      page += BATCH_PAGES;
-      const got = fetchPages(query, need.orient, pages);
-      if (got.length < PAGE_SIZE * BATCH_PAGES / 2) end = true; // past the last page
+    while (!end && list.length < shown + PER_SCREEN) {
+      const got = source(need);
+      if (!got) { end = true; break; }
       ranked(got, need).forEach(r => { if (!ids[r.id]) { ids[r.id] = true; list.push(r); } });
     }
     if (!list.length) return undefined;
     if (shown >= list.length) shown = 0; // seen them all: start over
     const pick = choose(list.slice(shown, shown + PER_SCREEN),
       (place === 'Your screen' ? '' : place + ' — ') + 'images of at least ' + size(need.w, need.h) +
-      ' for "' + text + '". Click one, then Set as Wallpaper.', need.aspect);
+      ' ' + what + '. Click one, then Set as Wallpaper.', need.aspect);
     if (pick !== MORE) return pick;
     shown += PER_SCREEN;
   }
 }
 
-function pickAndSet(o) {
-  const all = screens();
+// Images in Favorites, newest first, with the credits saved when they were kept.
+// Images you put there yourself work too; they are listed by file name.
+function loadFavorites(st) {
+  if (!exists(FAV_DIR)) return [];
+  const files = sh('cd ' + q(FAV_DIR) + ' && /bin/ls -t').split(/[\r\n]+/)
+    .filter(f => /\.(jpe?g|png|heic|webp|tiff?)$/i.test(f)).map(f => FAV_DIR + '/' + f);
+  if (!files.length) return [];
+  const dims = {};
+  let current = null;
+  sh('sips -g pixelWidth -g pixelHeight ' + files.map(q).join(' ') + ' 2>/dev/null; true').split(/[\r\n]+/).forEach(line => {
+    const m = /^\s+pixel(Width|Height):\s*(\d+)/.exec(line);
+    if (!m) current = (dims[line.trim()] = {});
+    else if (current) current[m[1] === 'Width' ? 'width' : 'height'] = +m[2];
+  });
+  st.favorites = st.favorites || {};
+  const known = Object.assign({}, st.favorites);
+  Object.keys(st.screens).forEach(k => [st.screens[k].current].concat(st.screens[k].history)
+    .forEach(e => { if (e && e.creator && !known[e.path]) known[e.path] = e; }));
+  // Files this tool downloaded are named after their Openverse ID, so missing
+  // credits can be looked up again (once; they are saved for next time).
+  const lookup = files.filter(f => !known[f] && /\/[0-9a-f-]{36}\.\w+$/.test(f));
+  if (lookup.length) {
+    status('Looking up credits for ' + lookup.length + ' favorites…');
+    const dir = sh('mktemp -d -t wallpaper');
+    sh('curl -sSL -Z --max-time 30 -A ' + q(UA) + ' ' + lookup.map((f, i) => '-o ' + q(dir + '/' + i + '.json') + ' ' +
+       q(API + f.split('/').pop().replace(/\.\w+$/, '') + '/')).join(' ') + '; true');
+    lookup.forEach((f, i) => {
+      let r = null;
+      try { r = JSON.parse(readText(dir + '/' + i + '.json')); } catch (e) {}
+      if (r && r.title) {
+        known[f] = st.favorites[f] = { path: f, title: r.title, creator: r.creator || 'unknown',
+          license: ((r.license || '').toUpperCase() + ' ' + (r.license_version || '')).trim(),
+          source: r.foreign_landing_url };
+      }
+    });
+    sh('rm -rf ' + q(dir));
+    saveState(st);
+  }
+  return files.filter(f => dims[f] && dims[f].width).map(f => {
+    const entry = Object.assign({ title: f.split('/').pop().replace(/\.[^.]+$/, '') }, known[f], dims[f], { path: f });
+    return { id: f, local: true, path: f, url: f, title: entry.title, width: entry.width, height: entry.height, entry };
+  });
+}
+
+// Shows previews and sets the ones picked: search results for `o.text`, or with
+// `favorites`, the images kept in Favorites.
+function pickAndSet(o, favorites) {
+  const all = screens(), st = loadState(), out = [];
+  const favs = favorites ? loadFavorites(st) : null;
+  if (favs && !favs.length) {
+    throw new Error('No favorites yet. Keep the wallpapers you like with: wallpaper --keep\n' +
+      '(or put your own images in ' + FAV_DIR + ')');
+  }
   let same = o.same;
   showWindows = true;
   if (all.length > 1 && !same) {
@@ -493,15 +567,16 @@ function pickAndSet(o) {
     if (!answer) return 'No wallpaper set.';
     same = answer === SAME;
   }
-  const query = bestQuery(o.text, needFor(all, o.min).orient);
-  const st = loadState(), out = [];
+  const query = favs ? null : bestQuery(o.text, needFor(all, o.min).orient);
+  const what = favs ? 'from your favorites' : 'for "' + o.text + '"';
+  const hint = favs ? 'Keep bigger images with --keep' + (same ? '' : ', or choose ' + SAME) : searchHint(o.min);
   for (const targets of groups(all, same)) {
     const need = needFor(targets, o.min), place = where(targets, all);
-    const pick = pickFor(query, o.text, need, place);
+    const pick = pickFor(favs ? fixedSource(favs) : searchSource(query), need, place, what);
     if (pick === null) break; // cancelled: leave the remaining screens alone
-    if (!pick) { out.push(noneFound(o.text, need, place, o.min)); continue; }
+    if (!pick) { out.push(noneFound(what, need, place, hint)); continue; }
     status('Setting the wallpaper…');
-    const e = apply(st, targets, download(pick, SAVE_DIR), pick);
+    const e = apply(st, targets, pick.local ? pick.path : download(pick, SAVE_DIR), pick);
     hideStatus();
     saveState(st);
     out.push(describe(place, e));
@@ -524,7 +599,7 @@ function randomSet(o) {
     const found = fetchPages(query, need.orient, range(1, RANDOM_PAGES)).filter(r => fits(r, need));
     let pool = found.filter(r => sameShape(r, need));
     if (!pool.length) pool = found;
-    if (!pool.length) { out.push(noneFound(o.text, need, place, o.min)); continue; }
+    if (!pool.length) { out.push(noneFound('found for "' + o.text + '"', need, place, searchHint(o.min))); continue; }
     for (const prefer of [r => !used[r.id] && !exists(DAILY_DIR + '/' + r.id + '.' + extOf(r)), r => !used[r.id]]) {
       if (pool.some(prefer)) { pool = pool.filter(prefer); break; }
     }
@@ -574,19 +649,24 @@ function back() {
   return out.join('\n\n');
 }
 
-// Moves the random images now showing into Favorites, so they are never deleted.
+// Moves the images now showing into Favorites, with their credits: they are never
+// deleted, and --favorite can pick them again.
 function keep() {
   const st = loadState(), out = [], moved = {};
+  st.favorites = st.favorites || {};
   screens().forEach(t => {
     const rec = st.screens[t.name], path = shownOn(t.screen);
-    if (!rec || !rec.current || rec.current.path !== path) return out.push(t.name + ': no details saved for this wallpaper, nothing to keep.');
-    if (!path.startsWith(DAILY_DIR + '/')) return out.push(t.name + ': already kept in ' + path.replace(/\/[^\/]*$/, '') + '.');
+    if (!rec || !rec.current || rec.current.path !== path || !path.startsWith(SAVE_DIR + '/')) {
+      return out.push(t.name + ': not set by wallpaper, nothing to keep.');
+    }
+    if (path.startsWith(FAV_DIR + '/')) return out.push(t.name + ': already in your favorites.');
     if (!moved[path]) {
       moved[path] = FAV_DIR + '/' + path.split('/').pop();
       sh('mkdir -p ' + q(FAV_DIR));
       if (!exists(moved[path])) fm.moveItemAtPathToPathError(path, moved[path], null);
     }
     setOn(t, moved[path]); // the file moved, so point the screen at its new place
+    st.favorites[moved[path]] = Object.assign({}, rec.current, { path: moved[path] });
     out.push(t.name + ': kept "' + rec.current.title + '" in ' + FAV_DIR + '.');
   });
   Object.keys(st.screens).forEach(k => {
@@ -655,15 +735,16 @@ const USAGE = [
   '  wallpaper --daily off             stop the daily change',
   '  wallpaper --next                  new random wallpapers, same settings as last --random/--daily',
   '  wallpaper --back                  go back to the previous wallpaper on each screen',
-  '  wallpaper --keep                  keep the random wallpapers now showing (never auto-deleted)',
+  '  wallpaper --keep                  add the wallpapers now showing to your favorites',
+  '  wallpaper --favorite              pick from your favorites (per screen, or one for all)',
   '  wallpaper --info                  show what is on each screen, with credits',
   '',
-  'Options for picking, --random and --daily:',
+  'Options for picking, --favorite, --random and --daily:',
   '  --same            use one image on all screens (default: a different one per screen)',
   '  --min 3840x2160   only use images at least this size (they always fit your screens too)',
 ].join('\n');
 
-const MODES = ['--random', '--daily', '--next', '--back', '--keep', '--info'];
+const MODES = ['--random', '--daily', '--next', '--back', '--keep', '--info', '--favorite'];
 
 function parseArgs(argv) {
   const o = { mode: '', same: false, min: null, text: '' };
@@ -692,6 +773,7 @@ function main(argv) {
     case '--back': return back();
     case '--keep': return keep();
     case '--info': return info();
+    case '--favorite': return pickAndSet(o, true);
   }
   if (o.mode === '--daily' && o.text === 'off') return stopDaily();
   if (!o.text) return USAGE;
