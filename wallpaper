@@ -157,7 +157,7 @@ function fetchPages(query, orient, pages) {
   const key = p => query.join(' ') + '|' + orient + '|' + p;
   const todo = pages.filter(p => !(key(p) in pageCache));
   if (todo.length) {
-    console.log('Searching for "' + query.join(' ') + '"…');
+    status('Searching for "' + query.join(' ') + '"…');
     const dir = sh('mktemp -d -t wallpaper');
     const parts = todo.map(p => '-o ' + q(dir + '/' + p + '.json') + ' ' + q(API +
       '?q=' + encodeURIComponent(query.join(' ')) + '&page=' + p + '&page_size=' + PAGE_SIZE +
@@ -263,6 +263,59 @@ function describe(place, e) {
   ].filter(Boolean).join('\n');
 }
 
+// ---------- windows for picking (only when someone is at the Mac, never for --random/--daily)
+
+let showWindows = false;
+let statusWin = null, statusText = null;
+
+// Makes this command's windows come to the front, without a Dock icon.
+function bringToFront() {
+  const NSApp = $.NSApplication.sharedApplication;
+  NSApp.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  NSApp.activateIgnoringOtherApps(true);
+}
+
+// Shows progress in the terminal and, when picking, in a small window with a spinner.
+function status(text) {
+  console.log(text);
+  if (!showWindows) return;
+  if (!statusWin) {
+    statusWin = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
+      $.NSMakeRect(0, 0, 420, 76), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
+    statusWin.title = 'wallpaper';
+    statusWin.center;
+    const spinner = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(20, 26, 24, 24));
+    spinner.style = $.NSProgressIndicatorStyleSpinning;
+    spinner.usesThreadedAnimation = true; // keeps spinning while a search is running
+    spinner.startAnimation(null);
+    statusText = $.NSTextField.labelWithString('');
+    statusText.frame = $.NSMakeRect(56, 28, 344, 20);
+    statusText.lineBreakMode = $.NSLineBreakByTruncatingTail;
+    statusWin.contentView.addSubview(spinner);
+    statusWin.contentView.addSubview(statusText);
+  }
+  statusText.stringValue = text;
+  bringToFront();
+  statusWin.makeKeyAndOrderFront(null);
+  // Let the window draw before the next (blocking) download starts.
+  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05));
+}
+
+function hideStatus() {
+  if (statusWin) statusWin.orderOut(null);
+}
+
+// Asks whether all screens share one wallpaper. Returns SAME, EACH, or null if cancelled.
+function askScreens(all) {
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = 'You have ' + all.length + ' screens. Use the same wallpaper on all of them, or a different one for each?';
+  alert.informativeText = all.map(t => t.name + '  (' + size(t.w, t.h) + ')').join('\n');
+  [EACH, SAME, 'Cancel'].forEach(b => alert.addButtonWithTitle(b)); // first is the default (Return)
+  bringToFront();
+  const answer = Number(alert.runModal) - Number($.NSAlertFirstButtonReturn); // the bridge returns strings
+  return [EACH, SAME, null][answer] || null;
+}
+
 // ---------- choosing with previews
 
 // A small version of the image for previewing. Wikimedia serves resized copies;
@@ -277,28 +330,135 @@ function label(r, i) {
   return (i + 1) + '. ' + (title.length > 60 ? title.slice(0, 59) + '…' : title) + '  (' + size(r.width, r.height) + ')';
 }
 
-// Downloads previews, opens them in Quick Look, and asks which one to use.
-// Returns the chosen result, MORE, or null if cancelled.
-function choose(results, prompt) {
-  console.log('Loading ' + results.length + ' previews…');
+// Downloads previews and shows them in one window. Returns the chosen result,
+// MORE, or null if cancelled.
+function choose(results, prompt, aspect) {
+  status('Loading ' + results.length + ' previews…');
   const dir = sh('mktemp -d -t wallpaper');
-  const files = results.map((r, i) => dir + '/' + label(r, i).replace(/[\/:]/g, '-') + '.jpg');
+  const files = results.map((r, i) => dir + '/' + i + '.jpg');
   sh('curl -fsSL -Z --max-time 60 -A ' + q(UA) + ' ' +
      results.map((r, i) => '-o ' + q(files[i]) + ' ' + q(previewUrl(r))).join(' ') + '; true');
-  const shown = files.filter(exists);
-  const pid = shown.length ? sh('qlmanage -p ' + shown.map(q).join(' ') + ' >/dev/null 2>&1 & echo $!') : '';
   try {
-    app.activate();
-    const labels = results.map(label);
-    const picked = app.chooseFromList(labels.concat(MORE), {
-      withTitle: 'wallpaper', withPrompt: prompt, okButtonName: 'Set as Wallpaper',
-    });
-    if (!picked) return null;
-    return picked[0] === MORE ? MORE : results[labels.indexOf(picked[0])];
+    const picker = buildPicker(results, files, prompt, aspect);
+    hideStatus();
+    bringToFront();
+    picker.win.makeKeyAndOrderFront(null);
+    $.NSApplication.sharedApplication.runModalForWindow(picker.win);
+    picker.win.orderOut(null);
+    return picker.result;
   } finally {
-    if (pid) sh('kill ' + pid + ' 2>/dev/null; true');
     sh('rm -rf ' + q(dir));
   }
+}
+
+let pickerTarget = null; // receives button clicks; set by buildPicker
+
+function registerPicker() {
+  if ($.WallpaperPickerTarget) return;
+  // Inside these callbacks the bridge hands over `tag` as a string, hence Number().
+  ObjC.registerSubclass({
+    name: 'WallpaperPickerTarget',
+    methods: {
+      'select:': { types: ['void', ['id']], implementation: sender => pickerTarget.select(Number(sender.tag)) },
+      'finish:': { types: ['void', ['id']], implementation: sender => pickerTarget.finish(Number(sender.tag)) },
+    },
+  });
+}
+
+// The picker window: a grid of previews (click one to select it), with
+// "Show different ones", Cancel and "Set as Wallpaper" buttons.
+function buildPicker(results, files, prompt, aspect) {
+  registerPicker();
+  const NSApp = $.NSApplication.sharedApplication;
+  const CANCEL = 0, MORE_TAG = 1, SET = 2;
+
+  // Size the grid to fit the main screen; previews take the target screen's shape.
+  const vis = $.NSScreen.mainScreen.visibleFrame.size;
+  const COLS = Math.min(4, results.length), rows = Math.ceil(results.length / COLS);
+  const PAD = 20, GAP = 16, TOP = 56, BOTTOM = 64, LABEL_H = 32;
+  const winW = Math.min(1360, vis.width - 80);
+  const cellW = Math.floor((winW - 2 * PAD - (COLS - 1) * GAP) / COLS);
+  const maxImgH = (vis.height - 80 - TOP - BOTTOM - (rows - 1) * GAP) / rows - 6 - LABEL_H;
+  const imgH = Math.floor(Math.min(cellW / Math.min(Math.max(aspect, 1), 2), maxImgH));
+  const cellH = imgH + 6 + LABEL_H;
+  const winH = TOP + rows * cellH + (rows - 1) * GAP + BOTTOM;
+
+  const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(0, 0, winW, winH), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
+  win.title = 'wallpaper';
+  win.center;
+  const view = win.contentView;
+  const target = $.WallpaperPickerTarget.alloc.init;
+
+  const heading = $.NSTextField.wrappingLabelWithString(prompt);
+  heading.frame = $.NSMakeRect(PAD, winH - TOP + 6, winW - 2 * PAD, TOP - 14);
+  view.addSubview(heading);
+
+  const boxes = [];
+  results.forEach((r, i) => {
+    const x = PAD + (i % COLS) * (cellW + GAP);
+    const top = winH - TOP - Math.floor(i / COLS) * (cellH + GAP);
+
+    const box = $.NSBox.alloc.initWithFrame($.NSMakeRect(x - 5, top - imgH - 5, cellW + 10, imgH + 10));
+    box.boxType = $.NSBoxCustom;
+    box.titlePosition = $.NSNoTitle;
+    box.borderWidth = 4;
+    box.cornerRadius = 8;
+    box.borderColor = $.NSColor.clearColor;
+    box.fillColor = $.NSColor.clearColor;
+    view.addSubview(box);
+    boxes.push(box);
+
+    const img = $.NSImage.alloc.initWithContentsOfFile(files[i]);
+    const button = $.NSButton.alloc.initWithFrame($.NSMakeRect(x, top - imgH, cellW, imgH));
+    button.bordered = false;
+    if (img.isNil()) button.title = 'Preview unavailable';
+    else { button.image = img; button.imageScaling = $.NSImageScaleProportionallyUpOrDown; }
+    button.target = target;
+    button.action = 'select:';
+    button.tag = i;
+    button.toolTip = (r.title || 'Untitled') + '  (' + size(r.width, r.height) + ')';
+    view.addSubview(button);
+
+    const text = $.NSTextField.wrappingLabelWithString(label(r, i));
+    text.font = $.NSFont.systemFontOfSize(11);
+    text.maximumNumberOfLines = 2;
+    text.lineBreakMode = $.NSLineBreakByTruncatingTail;
+    text.frame = $.NSMakeRect(x, top - imgH - 6 - LABEL_H, cellW, LABEL_H);
+    view.addSubview(text);
+  });
+
+  // `x` from the left edge, or with `right`, the gap from the right edge.
+  const addButton = (title, tag, key, x, right) => {
+    const b = $.NSButton.buttonWithTitleTargetAction(title, target, 'finish:');
+    b.tag = tag;
+    if (key) b.keyEquivalent = key;
+    b.sizeToFit;
+    const w = Math.max(b.frame.size.width + 16, 100);
+    b.frame = $.NSMakeRect(right ? winW - PAD - w - x : x, 18, w, 32);
+    view.addSubview(b);
+    return b;
+  };
+  addButton(MORE, MORE_TAG, '', PAD);
+  const setButton = addButton('Set as Wallpaper', SET, '\r', 0, true);
+  setButton.enabled = false;
+  addButton('Cancel', CANCEL, '\x1b', setButton.frame.size.width + 12, true);
+
+  // Buttons only weakly reference their target, so the picker holds on to it.
+  const picker = { win, view, target, result: null, selected: -1 };
+  pickerTarget = {
+    select(i) {
+      boxes.forEach((b, j) => { b.borderColor = j === i ? $.NSColor.controlAccentColor : $.NSColor.clearColor; });
+      picker.selected = i;
+      setButton.enabled = true;
+    },
+    finish(tag) {
+      picker.result = tag === SET ? results[picker.selected] : tag === MORE_TAG ? MORE : null;
+      NSApp.stopModal;
+    },
+  };
+  picker.select = i => pickerTarget.select(i);
+  return picker;
 }
 
 // Pages through previews of images big enough for `need` until one is picked.
@@ -318,7 +478,7 @@ function pickFor(query, text, need, place) {
     if (shown >= list.length) shown = 0; // seen them all: start over
     const pick = choose(list.slice(shown, shown + PER_SCREEN),
       (place === 'Your screen' ? '' : place + ' — ') + 'images of at least ' + size(need.w, need.h) +
-      ' for "' + text + '". Preview them in the Quick Look window (use the arrow keys), then pick one:');
+      ' for "' + text + '". Click one, then Set as Wallpaper.', need.aspect);
     if (pick !== MORE) return pick;
     shown += PER_SCREEN;
   }
@@ -327,15 +487,11 @@ function pickFor(query, text, need, place) {
 function pickAndSet(o) {
   const all = screens();
   let same = o.same;
+  showWindows = true;
   if (all.length > 1 && !same) {
-    app.activate();
-    try {
-      same = app.displayDialog('You have ' + all.length + ' screens. Use the same wallpaper on all of them, ' +
-        'or a different one for each?', { withTitle: 'wallpaper', buttons: ['Cancel', SAME, EACH],
-        defaultButton: EACH, cancelButton: 'Cancel' }).buttonReturned === SAME;
-    } catch (e) {
-      return 'No wallpaper set.';
-    }
+    const answer = askScreens(all);
+    if (!answer) return 'No wallpaper set.';
+    same = answer === SAME;
   }
   const query = bestQuery(o.text, needFor(all, o.min).orient);
   const st = loadState(), out = [];
@@ -344,7 +500,9 @@ function pickAndSet(o) {
     const pick = pickFor(query, o.text, need, place);
     if (pick === null) break; // cancelled: leave the remaining screens alone
     if (!pick) { out.push(noneFound(o.text, need, place, o.min)); continue; }
+    status('Setting the wallpaper…');
     const e = apply(st, targets, download(pick, SAVE_DIR), pick);
+    hideStatus();
     saveState(st);
     out.push(describe(place, e));
   }

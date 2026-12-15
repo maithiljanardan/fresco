@@ -6,7 +6,7 @@ Describe the wallpaper you want in plain English. This command shows you free, o
 wallpaper "misty mountains at sunrise"
 ```
 
-With more than one screen, it first asks whether you want the **same wallpaper on all** screens or a **different one for each**. Then previews open in a Quick Look window (use the arrow keys to flip through them). A list asks which one you want: pick one and click **Set as Wallpaper**, choose **Show different ones…** for the next batch, or **Cancel** to stop. For "different for each", it asks once per screen, showing only images big enough for that screen. When you're done, it prints the credits:
+With more than one screen, it first asks whether you want the **same wallpaper on all** screens or a **different one for each**. Then a picker window shows up to 8 previews. Click one to select it, then click **Set as Wallpaper** (or press Return). **Show different ones…** loads the next batch, and **Cancel** (or Esc) stops. For "different for each", the picker opens once per screen, showing only images big enough for that screen. A small window with a spinner shows progress while it searches and downloads. When you're done, it prints the credits:
 
 ```
 DELL S2240L: File:Boathouse on a mountain lake (Unsplash).jpg  (4513×3009)
