@@ -1,9 +1,9 @@
-# mac-wallpaper
+# fresco
 
 Describe the wallpaper you want in plain English. This command shows you free, openly licensed images that match and sets the ones you pick as your Mac's desktop picture. Every image is at least the resolution of the screen it goes on, so it stays sharp, Retina screens included. With several screens, each can have its own wallpaper or all can share one.
 
 ```bash
-wallpaper "misty mountains at sunrise"
+fresco "misty mountains at sunrise"
 ```
 
 With more than one screen, it first asks whether you want the **same wallpaper on all** screens or a **different one for each**. Then a picker window shows up to 8 previews. Click one to select it, then click **Set as Wallpaper** (or press Return). **Show different ones…** loads the next batch, and **Cancel** (or Esc) stops. For "different for each", the picker opens once per screen, showing only images big enough for that screen. A small window with a spinner shows progress while it searches and downloads. When you're done, it prints the credits:
@@ -20,9 +20,9 @@ DELL S2240L: File:Boathouse on a mountain lake (Unsplash).jpg  (4513×3009)
 Skip the preview and let it choose for you:
 
 ```bash
-wallpaper --random "ocean waves"     # set random matches right away
-wallpaper --daily "ocean waves"      # set them now, then new ones every day at 9:00
-wallpaper --daily off                # stop the daily change
+fresco --random "ocean waves"     # set random matches right away
+fresco --daily "ocean waves"      # set them now, then new ones every day at 9:00
+fresco --daily off                # stop the daily change
 ```
 
 - Each screen gets its own random image. Add `--same` to use one image on all screens.
@@ -30,17 +30,17 @@ wallpaper --daily off                # stop the daily change
 - Random picks come from the top 5 pages of matches and avoid recent daily picks.
 - Daily images go to `~/Pictures/Wallpapers/Daily/`. Only the newest 7 per screen are kept, so they don't fill your disk. Images you pick yourself, or keep with `--keep`, are never deleted.
 - Running `--daily` again with a new description replaces the old schedule.
-- If a daily change doesn't happen (for example, you were offline), see `~/Library/Logs/mac-wallpaper.log`.
-- The schedule runs the copy of `wallpaper` you started it from. If you move or reinstall it somewhere else, run `--daily` again.
+- If a daily change doesn't happen (for example, you were offline), see `~/Library/Logs/fresco.log`.
+- The schedule runs the copy of `fresco` you started it from. If you move or reinstall it somewhere else, run `--daily` again.
 
 ## Everyday controls
 
 ```bash
-wallpaper --next    # new random wallpapers now, with the same settings as your last --random or --daily
-wallpaper --back    # go back to the previous wallpaper on each screen (up to 20 steps)
-wallpaper --keep    # add the wallpapers now showing to your favorites (~/Pictures/Wallpapers/Favorites)
-wallpaper --favorite  # pick from your favorites, in the same picker window
-wallpaper --info    # what's on each screen, with title, photographer, license and link, and the daily schedule
+fresco --next    # new random wallpapers now, with the same settings as your last --random or --daily
+fresco --back    # go back to the previous wallpaper on each screen (up to 20 steps)
+fresco --keep    # add the wallpapers now showing to your favorites (~/Pictures/Wallpapers/Favorites)
+fresco --favorite  # pick from your favorites, in the same picker window
+fresco --info    # what's on each screen, with title, photographer, license and link, and the daily schedule
 ```
 
 - `--back` also returns to a wallpaper you had before using this tool, or one you set in System Settings.
@@ -60,17 +60,19 @@ wallpaper --info    # what's on each screen, with title, photographer, license a
 - It drops filler words ("I want a wallpaper of…") and searches [Openverse](https://openverse.org) with what's left. If nothing matches, it retries with fewer words.
 - It only uses Wikimedia Commons and the WordPress Photo Directory, because those serve full-resolution originals. Every image there is Creative Commons licensed or public domain.
 - Mature content is off. Previews are small copies; the full-resolution image is downloaded only for the ones you pick.
-- Your picks are saved to `~/Pictures/Wallpapers/`. What's on each screen is recorded in `~/Library/Application Support/mac-wallpaper/state.json`, for `--back`, `--keep` and `--info`.
+- Your picks are saved to `~/Pictures/Wallpapers/`. What's on each screen is recorded in `~/Library/Application Support/fresco/state.json`, for `--back`, `--keep` and `--info`.
 
 ## Install
 
 It's a single file that runs on macOS's built-in `osascript` (JavaScript for Automation), so there are no dependencies.
 
 ```bash
-sudo mkdir -p /usr/local/bin && sudo curl -fsSL https://raw.githubusercontent.com/maithiljanardan/mac-wallpaper/main/wallpaper -o /usr/local/bin/wallpaper && sudo chmod +x /usr/local/bin/wallpaper
+sudo mkdir -p /usr/local/bin && sudo curl -fsSL https://raw.githubusercontent.com/maithiljanardan/fresco/main/fresco -o /usr/local/bin/fresco && sudo chmod +x /usr/local/bin/fresco
 ```
 
-Run the same command again to update. Or clone the repo and run `./wallpaper "…"`.
+Run the same command again to update. Or clone the repo and run `./fresco "…"`.
+
+**Used this tool when it was called `wallpaper`?** Install `fresco` as above and run any `fresco` command once: it carries over your daily schedule, history and favorites' credits automatically. Then remove the old command with `sudo rm /usr/local/bin/wallpaper`.
 
 ## Tips and limits
 

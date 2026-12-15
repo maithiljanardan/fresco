@@ -1,5 +1,5 @@
 #!/usr/bin/osascript -l JavaScript
-// wallpaper — describe a wallpaper in plain English; previews free, openly
+// fresco — describe a wallpaper in plain English; previews free, openly
 // licensed images from Openverse (Wikimedia Commons + WordPress Photo Directory)
 // and sets the ones you pick. Every image is at least the resolution of the
 // screen it goes on. Each screen can get its own wallpaper, or all share one.
@@ -13,15 +13,19 @@ ObjC.import('stdlib');
 const API = 'https://api.openverse.org/v1/images/';
 // Only sources whose `url` is the full-resolution original (others serve thumbnails).
 const SOURCES = 'wikimedia,wordpress';
-const UA = 'mac-wallpaper/1.0 (https://github.com/maithiljanardan/mac-wallpaper)';
+const UA = 'fresco/1.0 (https://github.com/maithiljanardan/fresco)';
 const HOME = $.NSHomeDirectory().js;
 const SAVE_DIR = HOME + '/Pictures/Wallpapers';           // your picks; never deleted
 const DAILY_DIR = SAVE_DIR + '/Daily';                     // random picks; old ones deleted
 const FAV_DIR = SAVE_DIR + '/Favorites';                   // random picks you kept
-const STATE = HOME + '/Library/Application Support/mac-wallpaper/state.json';
-const LABEL = 'com.github.maithiljanardan.mac-wallpaper';
+const STATE = HOME + '/Library/Application Support/fresco/state.json';
+const LABEL = 'com.github.maithiljanardan.fresco';
 const PLIST = HOME + '/Library/LaunchAgents/' + LABEL + '.plist';
-const LOG = HOME + '/Library/Logs/mac-wallpaper.log';
+const LOG = HOME + '/Library/Logs/fresco.log';
+// Where this tool kept things when it was called `wallpaper`; carried over by migrate().
+const OLD_STATE = HOME + '/Library/Application Support/mac-wallpaper/state.json';
+const OLD_LABEL = 'com.github.maithiljanardan.mac-wallpaper';
+const OLD_PLIST = HOME + '/Library/LaunchAgents/' + OLD_LABEL + '.plist';
 
 const PAGE_SIZE = 20;      // results per Openverse request
 const BATCH_PAGES = 3;     // requests sent at once when looking for more previews
@@ -161,7 +165,7 @@ function fetchPages(query, orient, pages) {
   const todo = pages.filter(p => !(key(p) in pageCache));
   if (todo.length) {
     status('Searching for "' + query.join(' ') + '"…');
-    const dir = sh('mktemp -d -t wallpaper');
+    const dir = sh('mktemp -d -t fresco');
     const parts = todo.map(p => '-o ' + q(dir + '/' + p + '.json') + ' ' + q(API +
       '?q=' + encodeURIComponent(query.join(' ')) + '&page=' + p + '&page_size=' + PAGE_SIZE +
       '&source=' + SOURCES + '&aspect_ratio=' + orient + '&size=large&mature=false'));
@@ -285,7 +289,7 @@ function status(text) {
   if (!statusWin) {
     statusWin = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
       $.NSMakeRect(0, 0, 420, 76), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
-    statusWin.title = 'wallpaper';
+    statusWin.title = 'fresco';
     statusWin.center;
     const spinner = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(20, 26, 24, 24));
     spinner.style = $.NSProgressIndicatorStyleSpinning;
@@ -337,7 +341,7 @@ function label(r, i) {
 // MORE, or null if cancelled.
 function choose(results, prompt, aspect) {
   status('Loading ' + results.length + ' previews…');
-  const dir = sh('mktemp -d -t wallpaper');
+  const dir = sh('mktemp -d -t fresco');
   const files = results.map((r, i) => dir + '/' + i + '.jpg');
   const online = results.map((r, i) => i).filter(i => !results[i].local);
   const local = results.map((r, i) => i).filter(i => results[i].local);
@@ -392,7 +396,7 @@ function buildPicker(results, files, prompt, aspect) {
 
   const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
     $.NSMakeRect(0, 0, winW, winH), $.NSWindowStyleMaskTitled, $.NSBackingStoreBuffered, false);
-  win.title = 'wallpaper';
+  win.title = 'fresco';
   win.center;
   const view = win.contentView;
   const target = $.WallpaperPickerTarget.alloc.init;
@@ -530,7 +534,7 @@ function loadFavorites(st) {
   const lookup = files.filter(f => !known[f] && /\/[0-9a-f-]{36}\.\w+$/.test(f));
   if (lookup.length) {
     status('Looking up credits for ' + lookup.length + ' favorites…');
-    const dir = sh('mktemp -d -t wallpaper');
+    const dir = sh('mktemp -d -t fresco');
     sh('curl -sSL -Z --max-time 30 -A ' + q(UA) + ' ' + lookup.map((f, i) => '-o ' + q(dir + '/' + i + '.json') + ' ' +
        q(API + f.split('/').pop().replace(/\.\w+$/, '') + '/')).join(' ') + '; true');
     lookup.forEach((f, i) => {
@@ -557,7 +561,7 @@ function pickAndSet(o, favorites) {
   const all = screens(), st = loadState(), out = [];
   const favs = favorites ? loadFavorites(st) : null;
   if (favs && !favs.length) {
-    throw new Error('No favorites yet. Keep the wallpapers you like with: wallpaper --keep\n' +
+    throw new Error('No favorites yet. Keep the wallpapers you like with: fresco --keep\n' +
       '(or put your own images in ' + FAV_DIR + ')');
   }
   let same = o.same;
@@ -627,7 +631,7 @@ function pruneDaily(st, screenCount) {
 
 function next() {
   const st = loadState();
-  if (!st.random) throw new Error('Nothing to repeat yet. First run: wallpaper --random "description" (or --daily).');
+  if (!st.random) throw new Error('Nothing to repeat yet. First run: fresco --random "description" (or --daily).');
   return randomSet(st.random);
 }
 
@@ -657,7 +661,7 @@ function keep() {
   screens().forEach(t => {
     const rec = st.screens[t.name], path = shownOn(t.screen);
     if (!rec || !rec.current || rec.current.path !== path || !path.startsWith(SAVE_DIR + '/')) {
-      return out.push(t.name + ': not set by wallpaper, nothing to keep.');
+      return out.push(t.name + ': not set by fresco, nothing to keep.');
     }
     if (path.startsWith(FAV_DIR + '/')) return out.push(t.name + ': already in your favorites.');
     if (!moved[path]) {
@@ -688,7 +692,7 @@ function info() {
   if (exists(PLIST)) {
     const args = JSON.parse(sh('plutil -extract ProgramArguments json -o - ' + q(PLIST)));
     out.push('Daily: "' + args[args.length - 1] + '" every day at ' + DAILY_HOUR + ':00' +
-      (args.includes('--same') ? ', same image on all screens' : '') + '. Stop with: wallpaper --daily off');
+      (args.includes('--same') ? ', same image on all screens' : '') + '. Stop with: fresco --daily off');
   } else {
     out.push('Daily: off');
   }
@@ -729,15 +733,15 @@ function stopDaily() {
 
 const USAGE = [
   'Usage:',
-  '  wallpaper "description"           preview matches and pick (per screen, or one for all)',
-  '  wallpaper --random "description"  set random matches right away',
-  '  wallpaper --daily "description"   set random matches now and every day at ' + DAILY_HOUR + ':00',
-  '  wallpaper --daily off             stop the daily change',
-  '  wallpaper --next                  new random wallpapers, same settings as last --random/--daily',
-  '  wallpaper --back                  go back to the previous wallpaper on each screen',
-  '  wallpaper --keep                  add the wallpapers now showing to your favorites',
-  '  wallpaper --favorite              pick from your favorites (per screen, or one for all)',
-  '  wallpaper --info                  show what is on each screen, with credits',
+  '  fresco    "description"           preview matches and pick (per screen, or one for all)',
+  '  fresco    --random "description"  set random matches right away',
+  '  fresco    --daily "description"   set random matches now and every day at ' + DAILY_HOUR + ':00',
+  '  fresco    --daily off             stop the daily change',
+  '  fresco    --next                  new random wallpapers, same settings as last --random/--daily',
+  '  fresco    --back                  go back to the previous wallpaper on each screen',
+  '  fresco    --keep                  add the wallpapers now showing to your favorites',
+  '  fresco    --favorite              pick from your favorites (per screen, or one for all)',
+  '  fresco    --info                  show what is on each screen, with credits',
   '',
   'Options for picking, --favorite, --random and --daily:',
   '  --same            use one image on all screens (default: a different one per screen)',
@@ -766,7 +770,26 @@ function parseArgs(argv) {
   return o;
 }
 
+// Carries over the saved state and daily schedule from when this tool was called
+// `wallpaper`, the first time fresco runs. Images stay in ~/Pictures/Wallpapers.
+function migrate(argv) {
+  if (exists(OLD_STATE) && !exists(STATE)) {
+    sh('mkdir -p ' + q(STATE.replace(/\/[^\/]*$/, '')));
+    fm.moveItemAtPathToPathError(OLD_STATE, STATE, null);
+    sh('rmdir ' + q(OLD_STATE.replace(/\/[^\/]*$/, '')) + ' 2>/dev/null; true');
+  }
+  if (exists(OLD_PLIST)) {
+    const old = parseArgs(JSON.parse(sh('plutil -extract ProgramArguments json -o - ' + q(OLD_PLIST))).slice(4));
+    sh('launchctl bootout gui/$(id -u)/' + OLD_LABEL + ' 2>/dev/null; rm -f ' + q(OLD_PLIST));
+    if (old.mode === '--random' && old.text) {
+      startDaily(old, argv);
+      console.log('Moved your daily "' + old.text + '" wallpaper over to fresco.');
+    }
+  }
+}
+
 function main(argv) {
+  migrate(argv);
   const o = parseArgs(argv);
   switch (o.mode) {
     case '--next': return next();
@@ -782,7 +805,7 @@ function main(argv) {
     const now = randomSet(o);
     startDaily(o, argv);
     return now + '\n\nNew random "' + o.text + '" wallpapers will be set every day at ' + DAILY_HOUR +
-      ':00 (or when your Mac next wakes up). Stop with: wallpaper --daily off';
+      ':00 (or when your Mac next wakes up). Stop with: fresco --daily off';
   }
   return pickAndSet(o);
 }
