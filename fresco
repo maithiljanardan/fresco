@@ -590,8 +590,14 @@ function pickAndSet(o, favorites) {
 
 // ---------- random, daily and the everyday controls
 
-// Sets a random image on each screen (or one on all with `same`), avoiding recent
-// daily picks. Remembers the settings for --next and keeps only recent daily images.
+// Where fresco already saved this image (as a daily pick, a favorite or your pick), or ''.
+function savedCopy(r) {
+  const name = r.id + '.' + extOf(r);
+  return [DAILY_DIR, FAV_DIR, SAVE_DIR].map(d => d + '/' + name).find(exists) || '';
+}
+
+// Sets a random image on each screen (or one on all with `same`), preferring images
+// you don't have yet. Remembers the settings for --next and keeps only recent daily images.
 function randomSet(o) {
   console.log(new Date().toString());
   const all = screens(), st = loadState(), out = [], used = {};
@@ -604,12 +610,12 @@ function randomSet(o) {
     let pool = found.filter(r => sameShape(r, need));
     if (!pool.length) pool = found;
     if (!pool.length) { out.push(noneFound('found for "' + o.text + '"', need, place, searchHint(o.min))); continue; }
-    for (const prefer of [r => !used[r.id] && !exists(DAILY_DIR + '/' + r.id + '.' + extOf(r)), r => !used[r.id]]) {
+    for (const prefer of [r => !used[r.id] && !savedCopy(r), r => !used[r.id]]) {
       if (pool.some(prefer)) { pool = pool.filter(prefer); break; }
     }
     const pick = pool[Math.floor(Math.random() * pool.length)];
     used[pick.id] = true;
-    out.push(describe(place, apply(st, targets, download(pick, DAILY_DIR), pick)));
+    out.push(describe(place, apply(st, targets, savedCopy(pick) || download(pick, DAILY_DIR), pick)));
     set++;
   }
   saveState(st);
