@@ -25,7 +25,7 @@ Saved to: /Users/you/Pictures/Wallpapers/44123b0c-….jpg
 It's a single file that runs on macOS's built-in `osascript` (JavaScript for Automation), so there are no dependencies.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/mac-wallpaper/main/wallpaper -o /usr/local/bin/wallpaper && chmod +x /usr/local/bin/wallpaper
+curl -fsSL https://raw.githubusercontent.com/maithiljanardan/mac-wallpaper/main/wallpaper -o /usr/local/bin/wallpaper && chmod +x /usr/local/bin/wallpaper
 ```
 
 Or clone the repo and run `./wallpaper "…"`.
